@@ -155,10 +155,12 @@ def test_nmi_schema_registration_and_readonly_gating() -> None:
         "neural_index_status",
         "reindex_corpus",
         "mine_novel_analogies",
+        "verify_novel_bridges",
+        "mathematical_atlas",
     }
     assert expected_new.issubset(set(ALL_TOOL_NAMES))
-    assert len(TOOL_DEFINITIONS) == 26
-    assert len(READONLY_TOOL_NAMES) == 24
+    assert len(TOOL_DEFINITIONS) == 28
+    assert len(READONLY_TOOL_NAMES) == 26
     assert "reindex_corpus" not in READONLY_TOOL_NAMES
     for ro_tool in expected_new - {"reindex_corpus"}:
         assert ro_tool in READONLY_TOOL_NAMES
@@ -230,19 +232,19 @@ def test_all_seven_nmi_tools_end_to_end(tmp_path: Path) -> None:
     with pytest.raises(PermissionError):
         ro_handler.dispatch_tool("reindex_corpus", {})
 
-    # 8. JSON-RPC tools/list exposes all 26 tools (24 readonly)
+    # 8. JSON-RPC tools/list exposes all 28 tools (26 readonly)
     rpc_list, _ = handler.handle_jsonrpc(
         {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
         session_id=None,
         client_ip="127.0.0.1",
     )
-    assert len(rpc_list["result"]["tools"]) == 26
+    assert len(rpc_list["result"]["tools"]) == 28
     ro_list, _ = ro_handler.handle_jsonrpc(
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
         session_id=None,
         client_ip="127.0.0.1",
     )
-    assert len(ro_list["result"]["tools"]) == 24
+    assert len(ro_list["result"]["tools"]) == 26
 
     # 9. mine_novel_analogies (all-pairs cross-domain discovery + caching)
     mined = handler.dispatch_tool("mine_novel_analogies", {"limit": 10, "min_score": -1.0, "refresh": True})
@@ -258,7 +260,96 @@ def test_all_seven_nmi_tools_end_to_end(tmp_path: Path) -> None:
     assert mined_cached["cached_mining_queue"] is True
     assert mined_cached["count"] == mined["count"]
 
+    # 10. verify_novel_bridges (Autonomous Discovery Dossier)
+    dossier = handler.dispatch_tool("verify_novel_bridges", {"limit": 5, "min_score": -1.0, "refresh": True})
+    assert dossier["available"] is True
+    assert dossier["count"] >= 1
+    e0 = dossier["dossier_entries"][0]
+    assert "symbolic_disposition" in e0 and "falsifiable_hypothesis" in e0
+    assert (idx_dir / "discovery_dossier.json").is_file()
+
+    # 11. mathematical_atlas (returns graceful unavailable on <4 mechs; tested with >=4 mechs below)
+    atlas_small = handler.dispatch_tool("mathematical_atlas", {"num_clusters": 4, "min_disciplines": 1})
+    assert atlas_small["available"] is False
+
     retrieval.shutdown()
+
+
+def test_mathematical_atlas_clustering_and_xss_safe_html(tmp_path: Path) -> None:
+    """Verify deterministic spherical K-means++ atlas, 2D projection, and XSS-safe HTML export."""
+    pdb = tmp_path / "p_atlas.db"
+    cdb = tmp_path / "c_atlas.db"
+    sqlite3.connect(pdb).close()
+    sqlite3.connect(cdb).close()
+
+    idx_dir = tmp_path / "nmi_atlas"
+    coproc = _FakeCoprocessor()
+    store = _populate_synthetic_nmi(idx_dir, coproc)
+
+    # Populate 6 FormalMechanisms across 4 disciplines including an XSS payload in a title!
+    cards = [
+        ("m1", "machine_learning", "Softmax </script><script>alert(1)</script>", "exponential simplex normalization"),
+        ("m2", "statistical_physics", "Boltzmann Distribution", "exponential partition function simplex"),
+        ("m3", "control_theory", "Kalman Filter", "linear gaussian state estimation covariance"),
+        ("m4", "cognitive_neuroscience", "Bayesian Predictive Coding", "gaussian state estimation precision"),
+        ("m5", "graph_theory", "Graph Laplacian Diffusion", "spectral heat flow eigenvectors"),
+        ("m6", "fluid_mechanics", "Heat Equation Advection", "spectral diffusion laplacian operator"),
+    ]
+    vecs, _ = coproc.embed([c[3] for c in cards], dtype="f16")
+    rows = [
+        (mid, "", mid, disc, title, snip, json.dumps({"node_kind": "FormalMechanism", "domains": [disc], "equations": ["y = f(x)"], "invariants": ["conservation"]}))
+        for mid, disc, title, snip in cards
+    ]
+    meta = store.write_space_atomic("nmi_analogies", vecs, rows)
+    man = store.read_manifest()
+    man["spaces"]["nmi_analogies"] = meta
+    store.write_manifest(man)
+
+    cfg = PGISConfig(
+        api_token="test_token_123456789012345678901234",
+        db_path=pdb,
+        consolidation_db_path=cdb,
+        nmi_index_dir=idx_dir,
+        nmi_coprocessor_url="http://mock-grayskull:8889",
+    )
+    ret = RetrievalService(cfg)
+    ret.nmi_coprocessor = coproc  # type: ignore[assignment]
+    handler = MCPHandler(ret, TelemetryStore(), readonly=False)
+
+    atlas = handler.dispatch_tool(
+        "mathematical_atlas",
+        {"num_clusters": 4, "min_disciplines": 1, "refresh": True, "export_html": True},
+    )
+    assert atlas["available"] is True
+    assert atlas["mechanisms_mapped"] == 6
+    assert atlas["count"] >= 1
+    assert atlas["html_exported"] is True
+    assert atlas["html_filename"] == "mathematical_atlas.html"
+    assert "html_export_path" not in atlas  # G5: never disclose server mount paths
+    html_p = idx_dir / "mathematical_atlas.html"
+    assert html_p.is_file()
+    html_txt = html_p.read_text(encoding="utf-8")
+    assert "Content-Security-Policy" in html_txt
+    assert "<script>alert(1)</script>" not in html_txt
+    assert "&lt;/script&gt;" in html_txt
+
+    # PGIS_READONLY=1 must skip writing HTML/JSON artifacts on disk
+    ro_cfg = PGISConfig(
+        api_token="test_token_123456789012345678901234",
+        db_path=pdb,
+        consolidation_db_path=cdb,
+        nmi_index_dir=idx_dir,
+        nmi_coprocessor_url="http://mock-grayskull:8889",
+        readonly=True,
+    )
+    ro_ret = RetrievalService(ro_cfg)
+    ro_ret.nmi_coprocessor = coproc  # type: ignore[assignment]
+    ro_atlas, _ = ro_ret.mathematical_atlas(num_clusters=4, min_disciplines=1, refresh=True, export_html=True)
+    assert ro_atlas["html_exported"] is False
+    assert ro_atlas["html_export_skipped_readonly"] is True
+    ro_ret.shutdown()
+
+    ret.shutdown()
 
 
 def test_nmi_adversarial_edge_cases_and_degradation(tmp_path: Path) -> None:

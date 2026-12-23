@@ -59,3 +59,14 @@
 | 20 | **MEDIUM** | `wizard/src/neural_nmi.rs` | `[N]` (Rebuild-NMI) bypassed confirmation while `[I]` and `[R]` required `[Y]`; `[E]` Markdown export collided (`EEXIST`) within the same second and lacked `0o600` mode. | Gated `[N]` behind `PendingConfirm::NeuralReindex`, switched export filenames to millisecond timestamps, and enforced `0o600` permissions via `OpenOptionsExt::mode`. |
 | 21 | **MEDIUM** | `wizard/src/input/mod.rs` | Global `q`/`Tab`/`?` keys intercepted input while the NMI Hit Detail Modal (`detail_open`) was open. | Routed `app.tab == 12 && app.neural_nmi.detail_open` directly to `handle_neural_nmi_key` before global bindings. |
 | 22 | **MEDIUM** | `scripts/nmi_sync_watchdog.py` | Missing TLS cert path, malformed `PGIS_PORT`, or connection refused raised raw tracebacks instead of clean error logs + exit code `2`. | Added fail-closed cert file check, safe `PGIS_PORT` parsing, and `URLError`/`OSError`/`TimeoutError` handling returning status `0`. |
+
+---
+
+## NMI v3 Upgrades (Discovery Dossier, Mathematical Atlas, MCP Plugin v0.4.0, Rust SIMD Integration) — Adversarial Audit
+
+| # | Severity | Component | Defect Discovered | Verified Fix |
+|---:|---|---|---|---|
+| 23 | **HIGH** | `pgis/retrieval/neural_tools.py` | `mathematical_atlas(export_html=True)` wrote `mathematical_atlas.html` even when `PGIS_READONLY=1` and returned the full host filesystem mount path (`html_export_path`), violating G5 path-disclosure and read-only guarantees. | Gated HTML/JSON disk persistence behind `not config.readonly` (`html_export_skipped_readonly: true`) and replaced raw mount path with `html_exported: bool` + basename `html_filename`. |
+| 24 | **MEDIUM** | `pgis/retrieval/neural_tools.py` | Filtered `verify_novel_bridges(domain_filter=...)` queries overwrote the global persistent `discovery_dossier.json` cache, enabling cache thrashing across clients. | Restricted global `discovery_dossier.json` writes to unfiltered runs (`not dom_f`) and filtered cached hits in memory. |
+| 25 | **MEDIUM** | `pgis/retrieval/neural_tools.py` | `_render_atlas_html` assumed `len(ev_ratio) >= 2` and non-empty `PTS` in inline Canvas JS (`Math.min(...[])` → `Infinity`). | Added `ev_ratio` length guards in Python and `if (PTS.length > 0)` guard in JS, plus verified `</script>` breakout escaping and strict `Content-Security-Policy` in unit tests. |
+| 26 | **MEDIUM** | `wizard/src/neural_nmi.rs` | New modes `[8] dossier` and `[9] atlas` needed explicit ANSI/OSC escape-stripping test coverage. | Added unit tests verifying CSI/OSC stripping on `DiscoveryDossier` and `MathAtlas` responses (`16/16` Rust tests pass, `0` clippy warnings). |

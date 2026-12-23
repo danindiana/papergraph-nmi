@@ -1,6 +1,6 @@
 """Hybrid Neural-Symbolic Retrieval & Neural Mechanism Index (NMI) tools for PGIS.
 
-Implements the 8 Tenstorrent Grayskull-backed MCP tools complementing the existing 18 PGIS tools:
+Implements the 10 Tenstorrent Grayskull-backed MCP tools complementing the existing 18 PGIS tools:
   19. neural_search
   20. mechanism_similarity
   21. cross_domain_search
@@ -9,10 +9,13 @@ Implements the 8 Tenstorrent Grayskull-backed MCP tools complementing the existi
   24. neural_index_status
   25. reindex_corpus
   26. mine_novel_analogies
+  27. verify_novel_bridges
+  28. mathematical_atlas
 """
 
 from __future__ import annotations
 
+import html
 import json
 import logging
 import math
@@ -1598,3 +1601,548 @@ class _NeuralToolsMixin:
             if len(out) >= limit:
                 break
         return out
+
+    # ── Tool 27: verify_novel_bridges (Autonomous Discovery Dossier) ─────────
+
+    def verify_novel_bridges(
+        self,
+        *,
+        limit: int = 6,
+        min_score: float = 0.45,
+        domain_filter: str = "",
+        refresh: bool = False,
+    ) -> tuple[dict[str, Any], bool]:
+        """Autonomous symbolic + counterevidence triage of top Grayskull-mined novel bridges.
+
+        Runs each candidate pair through PGIS's symbolic `evaluate_mechanism_pair`,
+        `counterevidence_search`, and `composition_candidates` to produce a ranked,
+        falsifiable Discovery Dossier persisted atomically in `discovery_dossier.json`.
+        """
+        limit = max(1, min(15, int(limit)))
+        if not math.isfinite(min_score):
+            min_score = 0.45
+        min_score = max(-1.0, min(1.0, float(min_score)))
+        dom_f = (domain_filter or "").strip().lower()
+
+        manifest = self.nmi_store.read_manifest()
+        nmi_updated_at = ((manifest.get("spaces") or {}).get("nmi_analogies") or {}).get("updated_at") or ""
+
+        dossier_lock = getattr(self, "_nmi_dossier_lock", None)
+        if dossier_lock is None:
+            dossier_lock = threading.Lock()
+            self._nmi_dossier_lock = dossier_lock
+
+        with dossier_lock:
+            now_mono = time.monotonic()
+            last_run = float(getattr(self, "_nmi_last_dossier_mono", 0.0))
+            cached = self.nmi_store.read_discovery_dossier()
+            effective_refresh = bool(refresh and (cached is None or (now_mono - last_run) >= 15.0))
+            if (
+                not effective_refresh
+                and cached is not None
+                and cached.get("nmi_space_updated_at") == nmi_updated_at
+                and isinstance(cached.get("dossier_entries"), list)
+            ):
+                entries = [
+                    e for e in cached["dossier_entries"]
+                    if float(e.get("nmi_cosine", 0.0)) >= min_score
+                    and (
+                        not dom_f
+                        or dom_f in str(e.get("domain_pair") or "").lower()
+                    )
+                ][:limit]
+                if len(entries) >= limit or not dom_f:
+                    return {
+                        "available": True,
+                        "cached_dossier": True,
+                        "refresh_throttled": bool(refresh and not effective_refresh),
+                        "generated_at": cached.get("generated_at"),
+                        "domain_filter": dom_f or "all",
+                        "total_ms": 0.5,
+                        "count": len(entries),
+                        "dossier_entries": entries,
+                    }, True
+
+            self._nmi_last_dossier_mono = now_mono
+            t0 = time.perf_counter()
+
+            mined, _ = self.mine_novel_analogies(
+                limit=min(20, max(limit * 2, 10)),
+                min_score=min_score,
+                domain_filter=dom_f,
+                refresh=False,
+                max_per_domain_pair=2,
+            )
+            if not mined.get("available"):
+                return {
+                    "available": False,
+                    "error": mined.get("error") or "Novel analogy queue unavailable.",
+                    "count": 0,
+                    "dossier_entries": [],
+                }, False
+
+            candidates = (mined.get("novel_bridges") or [])[:limit]
+            disp_bonus = {
+                "symbolically_equivalent": 0.20,
+                "conditionally_equivalent": 0.15,
+                "structurally_analogous": 0.10,
+                "insufficient_evidence": 0.0,
+                "demonstrably_incompatible": -0.30,
+            }
+
+            entries: list[dict[str, Any]] = []
+            for b in candidates:
+                ma = b.get("mechanism_a") or {}
+                mb = b.get("mechanism_b") or {}
+                mid_a = str(ma.get("mechanism_id") or "")
+                mid_b = str(mb.get("mechanism_id") or "")
+                name_a = str(ma.get("name") or mid_a)
+                name_b = str(mb.get("name") or mid_b)
+                disc_a = str(ma.get("discipline") or "unknown")
+                disc_b = str(mb.get("discipline") or "unknown")
+
+                # 1. Symbolic pair evaluation (G1..G4 + SymPy)
+                sym_disp = "insufficient_evidence"
+                assumptions: list[str] = []
+                failure_conds: list[str] = []
+                verif_cov = ""
+                try:
+                    ev_res, _ = self.evaluate_mechanism_pair(
+                        mid_a or name_a,
+                        mid_b or name_b,
+                        research_question=f"Are {name_a} ({disc_a}) and {name_b} ({disc_b}) mathematically analogous or composable?",
+                    )
+                    sym_disp = str(ev_res.get("disposition") or "insufficient_evidence")
+                    assumptions = [str(x)[:160] for x in (ev_res.get("assumptions") or [])[:4]]
+                    failure_conds = [str(x)[:160] for x in (ev_res.get("failure_conditions") or [])[:4]]
+                    verif_cov = str(ev_res.get("verification_coverage") or "")
+                except Exception as exc:
+                    logger.debug("evaluate_mechanism_pair skipped for %s<->%s: %s", mid_a, mid_b, exc)
+
+                # 2. Neural counterevidence caveats (gracefully degrades if coprocessor offline)
+                caveats: list[dict[str, str]] = []
+                try:
+                    ce_res, _ = self.counterevidence_search(
+                        f"{name_a} {name_b} failure limitation breakdown",
+                        limit=3,
+                        hybrid=False,
+                    )
+                    if ce_res.get("available"):
+                        for c_item in (ce_res.get("counterevidence") or [])[:2]:
+                            caveats.append(
+                                {
+                                    "predicate": str(c_item.get("predicate") or ""),
+                                    "subject": str(c_item.get("subject") or "")[:100],
+                                    "outcome": str(c_item.get("failure_or_negative_outcome") or "")[:180],
+                                }
+                            )
+                except Exception as exc:
+                    logger.debug("counterevidence_search skipped for dossier: %s", exc)
+
+                # 3. Composition compatibility check
+                comp_sketch = ""
+                try:
+                    cc_res, _ = self.composition_candidates(
+                        mid_a or name_a, direction="both", limit=3, check_incompatibilities=True
+                    )
+                    if cc_res.get("available"):
+                        cands_cc = cc_res.get("composition_candidates") or []
+                        direct = [x for x in cands_cc if x.get("mechanism_id") == mid_b]
+                        pick = direct[0] if direct else (cands_cc[0] if cands_cc else None)
+                        if pick:
+                            comp_sketch = str(pick.get("pipeline_sketch") or "")[:140]
+                except Exception as exc:
+                    logger.debug("composition_candidates skipped for dossier: %s", exc)
+
+                base_bridge = float(b.get("bridge_score") or 0.0)
+                hop_bonus = 0.05 if b.get("citation_hops") == "3+" else 0.0
+                falsif_bonus = 0.03 if caveats else 0.0
+                priority = round(
+                    base_bridge + disp_bonus.get(sym_disp, 0.0) + hop_bonus + falsif_bonus, 5
+                )
+
+                eq_a = (ma.get("equations") or [""])[0]
+                eq_b = (mb.get("equations") or [""])[0]
+                hyp = (
+                    f"Test whether {name_a} [{disc_a}] and {name_b} [{disc_b}] admit a structure-preserving "
+                    f"mapping across their governing invariants"
+                    + (f" ({eq_a[:55]} vs {eq_b[:55]})" if (eq_a and eq_b) else "")
+                    + (f", subject to caveat: {caveats[0]['outcome'][:90]}." if caveats else ".")
+                )
+
+                entries.append(
+                    {
+                        "bridge_id": b.get("bridge_id"),
+                        "dossier_priority_score": priority,
+                        "symbolic_disposition": sym_disp,
+                        "verification_coverage": verif_cov,
+                        "nmi_cosine": b.get("nmi_cosine"),
+                        "bridge_score": base_bridge,
+                        "citation_hops": b.get("citation_hops"),
+                        "domain_pair": b.get("domain_pair"),
+                        "mechanism_a": ma,
+                        "mechanism_b": mb,
+                        "assumptions": assumptions,
+                        "failure_conditions": failure_conds,
+                        "counterevidence_caveats": caveats,
+                        "composition_sketch": comp_sketch,
+                        "falsifiable_hypothesis": hyp,
+                    }
+                )
+
+            entries.sort(key=lambda x: x["dossier_priority_score"], reverse=True)
+            total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            dossier_blob = {
+                "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "nmi_space_updated_at": nmi_updated_at,
+                "domain_filter": dom_f or "all",
+                "triage_wall_ms": total_ms,
+                "dossier_entries": entries,
+            }
+            # Only overwrite the persistent global cache for unfiltered runs (prevents filtered-query thrashing)
+            if not dom_f and not getattr(self.config, "readonly", False):
+                try:
+                    self.nmi_store.write_discovery_dossier_atomic(dossier_blob)
+                except Exception as exc:
+                    logger.warning("Could not persist discovery_dossier.json: %s", exc)
+
+            return {
+                "available": True,
+                "cached_dossier": False,
+                "generated_at": dossier_blob["generated_at"],
+                "domain_filter": dom_f or "all",
+                "total_ms": total_ms,
+                "count": len(entries),
+                "dossier_entries": entries,
+            }, False
+
+    # ── Tool 28: mathematical_atlas (Isomorphism Families & 2D NMI Atlas) ────
+
+    def mathematical_atlas(
+        self,
+        *,
+        num_clusters: int = 14,
+        min_disciplines: int = 2,
+        domain_filter: str = "",
+        refresh: bool = False,
+        export_html: bool = False,
+    ) -> tuple[dict[str, Any], bool]:
+        """Cluster all domain-debiased FormalMechanisms into cross-discipline isomorphism families
+        and compute a 2D NMI Mathematical Atlas projection (accelerated via Grayskull /project).
+        """
+        k_req = max(4, min(40, int(num_clusters)))
+        min_disc = max(1, min(8, int(min_disciplines)))
+        dom_f = (domain_filter or "").strip().lower()
+
+        manifest = self.nmi_store.read_manifest()
+        nmi_updated_at = ((manifest.get("spaces") or {}).get("nmi_analogies") or {}).get("updated_at") or ""
+
+        atlas_lock = getattr(self, "_nmi_atlas_lock", None)
+        if atlas_lock is None:
+            atlas_lock = threading.Lock()
+            self._nmi_atlas_lock = atlas_lock
+
+        with atlas_lock:
+            now_mono = time.monotonic()
+            last_run = float(getattr(self, "_nmi_last_atlas_mono", 0.0))
+            cached = self.nmi_store.read_mathematical_atlas()
+            effective_refresh = bool(refresh and (cached is None or (now_mono - last_run) >= 15.0))
+            if (
+                not effective_refresh
+                and not export_html
+                and cached is not None
+                and cached.get("nmi_space_updated_at") == nmi_updated_at
+                and int(cached.get("num_clusters", 0)) == k_req
+                and isinstance(cached.get("families"), list)
+            ):
+                fams = self._filter_atlas_families(
+                    cached["families"], min_disciplines=min_disc, domain_filter=dom_f
+                )
+                return {
+                    "available": True,
+                    "cached_atlas": True,
+                    "refresh_throttled": bool(refresh and not effective_refresh),
+                    "generated_at": cached.get("generated_at"),
+                    "computed_on": cached.get("computed_on"),
+                    "mechanisms_mapped": cached.get("mechanisms_mapped", 0),
+                    "num_clusters": k_req,
+                    "explained_variance_2d": cached.get("explained_variance_2d", []),
+                    "html_exported": bool(cached.get("html_exported", False)),
+                    "html_filename": cached.get("html_filename"),
+                    "total_ms": 0.5,
+                    "count": len(fams),
+                    "families": fams,
+                }, True
+
+            self._nmi_last_atlas_mono = now_mono
+            t0 = time.perf_counter()
+
+            vecs, meta_rows = self.nmi_store.load_all_vectors_and_rows(
+                "nmi_analogies", only_formal_mechanisms=True
+            )
+            n = int(vecs.shape[0])
+            if n < 4:
+                return {
+                    "available": False,
+                    "error": "Not enough indexed FormalMechanisms for Mathematical Atlas (need >= 4).",
+                    "count": 0,
+                    "families": [],
+                }, False
+
+            norms = np.linalg.norm(vecs, axis=1, keepdims=True)
+            norms = np.where(norms > 1e-12, norms, 1.0)
+            X = np.ascontiguousarray(vecs / norms, dtype=np.float32)
+
+            # 1. 2D SVD/PCA projection (executed on Grayskull /project when reachable)
+            mu = X.mean(axis=0, dtype=np.float64)
+            Xc = (X - mu).astype(np.float32)
+            _, sv, vt = np.linalg.svd(Xc, full_matrices=False)
+            total_var = float(np.sum(sv ** 2)) or 1.0
+            ev_ratio = [round(float((sv[0] ** 2) / total_var), 4), round(float((sv[1] ** 2) / total_var), 4)]
+            proj_2d = np.ascontiguousarray(vt[:2].T, dtype=np.float32)  # [D, 2]
+
+            computed_on = "grayskull_silicon"
+            proj_dev_ms = 0.0
+            try:
+                coords_2d, proj_dev_ms = self.nmi_coprocessor.project(
+                    Xc, proj_2d, l2_normalize=False, timeout=20.0
+                )
+                if coords_2d.shape != (n, 2) or not bool(np.all(np.isfinite(coords_2d))):
+                    raise RuntimeError("Invalid Grayskull 2D projection shape")
+            except Exception as exc:
+                logger.debug("Atlas 2D /project fallback to NumPy: %s", exc)
+                computed_on = "cpu_fallback"
+                coords_2d = (Xc @ proj_2d).astype(np.float32)
+
+            # 2. Deterministic Spherical K-Means++ clustering (cosine geometry, fixed seed=42)
+            k = min(k_req, n)
+            rng = np.random.default_rng(42)
+            centroids = np.empty((k, X.shape[1]), dtype=np.float32)
+            centroids[0] = X[int(rng.integers(0, n))]
+            min_dist_sq = np.maximum(0.0, 2.0 - 2.0 * (X @ centroids[0]))
+            for ci in range(1, k):
+                tot = float(min_dist_sq.sum())
+                if tot <= 1e-12 or not math.isfinite(tot):
+                    idx_next = ci % n
+                else:
+                    probs = min_dist_sq / tot
+                    idx_next = int(rng.choice(n, p=probs))
+                centroids[ci] = X[idx_next]
+                d_new = np.maximum(0.0, 2.0 - 2.0 * (X @ centroids[ci]))
+                min_dist_sq = np.minimum(min_dist_sq, d_new)
+
+            labels = np.zeros(n, dtype=np.int32)
+            for _ in range(20):
+                sims = X @ centroids.T
+                new_labels = np.argmax(sims, axis=1).astype(np.int32)
+                if np.array_equal(new_labels, labels):
+                    break
+                labels = new_labels
+                for ci in range(k):
+                    mask = labels == ci
+                    if np.any(mask):
+                        c_vec = X[mask].mean(axis=0)
+                        cn = float(np.linalg.norm(c_vec))
+                        if cn > 1e-12:
+                            centroids[ci] = c_vec / cn
+
+            # 3. Build Cross-Discipline Isomorphism Families
+            families: list[dict[str, Any]] = []
+            points_summary: list[dict[str, Any]] = []
+            for ci in range(k):
+                idxs = np.where(labels == ci)[0]
+                if idxs.size == 0:
+                    continue
+                c_sims = X[idxs] @ centroids[ci]
+                order = np.argsort(c_sims)[::-1]
+                mean_cos = float(np.mean(c_sims))
+
+                disc_counts: dict[str, int] = {}
+                eq_pool: list[str] = []
+                inv_pool: dict[str, int] = {}
+                for pos in order:
+                    row = meta_rows[int(idxs[pos])]
+                    ex = row.get("extra") or {}
+                    d_name = (row.get("discipline") or "general").strip().lower()
+                    disc_counts[d_name] = disc_counts.get(d_name, 0) + 1
+                    for eq in (ex.get("equations") or [])[:1]:
+                        if eq and eq not in eq_pool and len(eq_pool) < 4:
+                            eq_pool.append(str(eq)[:120])
+                    for iv in (ex.get("invariants") or [])[:3]:
+                        if iv:
+                            inv_pool[str(iv)[:60]] = inv_pool.get(str(iv)[:60], 0) + 1
+
+                # Shannon entropy over discipline distribution
+                total_c = float(idxs.size)
+                entropy = -sum((cnt / total_c) * math.log2(cnt / total_c) for cnt in disc_counts.values() if cnt > 0)
+                top_invs = [kv[0] for kv in sorted(inv_pool.items(), key=lambda x: x[1], reverse=True)[:5]]
+
+                top_mechs: list[dict[str, Any]] = []
+                for pos in order[:6]:
+                    gi = int(idxs[pos])
+                    row = meta_rows[gi]
+                    top_mechs.append(
+                        {
+                            "mechanism_id": row["mechanism_id"],
+                            "name": row["title"] or row["mechanism_id"],
+                            "discipline": (row.get("discipline") or "general").strip().lower(),
+                            "centroid_cosine": round(float(c_sims[pos]), 4),
+                            "x": round(float(coords_2d[gi, 0]), 4),
+                            "y": round(float(coords_2d[gi, 1]), 4),
+                        }
+                    )
+
+                lead_names = [m["name"][:32] for m in top_mechs[:2]]
+                family_label = " / ".join(lead_names) if lead_names else f"Family {ci}"
+                cross_score = round(entropy * max(0.0, mean_cos), 4)
+
+                families.append(
+                    {
+                        "family_id": f"atlas_fam_{ci:02d}",
+                        "cluster_idx": ci,
+                        "label": family_label,
+                        "size": int(idxs.size),
+                        "distinct_disciplines": len(disc_counts),
+                        "discipline_entropy": round(entropy, 4),
+                        "mean_intra_cosine": round(mean_cos, 4),
+                        "cross_domain_family_score": cross_score,
+                        "discipline_counts": dict(sorted(disc_counts.items(), key=lambda x: x[1], reverse=True)[:8]),
+                        "representative_equations": eq_pool,
+                        "representative_invariants": top_invs,
+                        "top_mechanisms": top_mechs,
+                    }
+                )
+
+                for gi in idxs:
+                    row = meta_rows[int(gi)]
+                    points_summary.append(
+                        {
+                            "id": row["mechanism_id"],
+                            "name": (row["title"] or row["mechanism_id"])[:70],
+                            "disc": (row.get("discipline") or "general").strip().lower(),
+                            "fam": ci,
+                            "x": round(float(coords_2d[int(gi), 0]), 4),
+                            "y": round(float(coords_2d[int(gi), 1]), 4),
+                        }
+                    )
+
+            families.sort(key=lambda f: f["cross_domain_family_score"], reverse=True)
+            is_readonly = bool(getattr(self.config, "readonly", False))
+            html_exported = False
+            html_filename: str | None = None
+            if export_html and not is_readonly:
+                html_str = self._render_atlas_html(families, points_summary, ev_ratio)
+                try:
+                    written_p = self.nmi_store.write_atlas_html_atomic(html_str)
+                    html_exported = True
+                    html_filename = written_p.name
+                except Exception as exc:
+                    logger.warning("Could not write mathematical_atlas.html: %s", exc)
+
+            total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            atlas_blob = {
+                "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "nmi_space_updated_at": nmi_updated_at,
+                "computed_on": computed_on,
+                "grayskull_device_ms": round(proj_dev_ms, 2),
+                "mechanisms_mapped": n,
+                "num_clusters": k,
+                "explained_variance_2d": ev_ratio,
+                "html_exported": html_exported,
+                "html_filename": html_filename,
+                "families": families,
+            }
+            if not is_readonly:
+                try:
+                    self.nmi_store.write_mathematical_atlas_atomic(atlas_blob)
+                except Exception as exc:
+                    logger.warning("Could not persist mathematical_atlas.json: %s", exc)
+
+            filtered = self._filter_atlas_families(
+                families, min_disciplines=min_disc, domain_filter=dom_f
+            )
+            return {
+                "available": True,
+                "cached_atlas": False,
+                "generated_at": atlas_blob["generated_at"],
+                "computed_on": computed_on,
+                "grayskull_device_ms": atlas_blob["grayskull_device_ms"],
+                "mechanisms_mapped": n,
+                "num_clusters": k,
+                "explained_variance_2d": ev_ratio,
+                "html_exported": html_exported,
+                "html_filename": html_filename,
+                "html_export_skipped_readonly": bool(export_html and is_readonly),
+                "total_ms": total_ms,
+                "count": len(filtered),
+                "families": filtered,
+            }, False
+
+    @staticmethod
+    def _filter_atlas_families(
+        families: list[dict[str, Any]], *, min_disciplines: int, domain_filter: str
+    ) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for f in families:
+            if int(f.get("distinct_disciplines", 0)) < min_disciplines:
+                continue
+            if domain_filter:
+                discs = [d.lower() for d in (f.get("discipline_counts") or {})]
+                if not any(domain_filter in d for d in discs):
+                    continue
+            out.append(f)
+        return out
+
+    @staticmethod
+    def _render_atlas_html(
+        families: list[dict[str, Any]],
+        points: list[dict[str, Any]],
+        ev_ratio: list[float],
+    ) -> str:
+        """Render a self-contained, zero-CDN, XSS-safe interactive SVG/Canvas Mathematical Atlas."""
+        # Safely escape JSON for inline <script> (prevent </script> breakout)
+        safe_pts = json.dumps(points, ensure_ascii=True).replace("</", "<\\/")
+        rows_html = []
+        for f in families[:20]:
+            lbl = html.escape(str(f.get("label") or ""))
+            discs = html.escape(", ".join(f"{k}({v})" for k, v in list((f.get("discipline_counts") or {}).items())[:4]))
+            eqs = html.escape(" ; ".join((f.get("representative_equations") or [])[:2]))
+            rows_html.append(
+                f"<tr><td>{html.escape(str(f.get('family_id')))}</td>"
+                f"<td><b>{lbl}</b></td>"
+                f"<td>{int(f.get('size', 0))}</td>"
+                f"<td>{int(f.get('distinct_disciplines', 0))} ({float(f.get('discipline_entropy', 0.0)):.2f} bits)</td>"
+                f"<td>{float(f.get('mean_intra_cosine', 0.0)):.3f}</td>"
+                f"<td>{discs}</td><td><code>{eqs}</code></td></tr>"
+            )
+        ev0 = float(ev_ratio[0]) * 100.0 if len(ev_ratio) > 0 else 0.0
+        ev1 = float(ev_ratio[1]) * 100.0 if len(ev_ratio) > 1 else 0.0
+        return (
+            "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+            "<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';\">"
+            "<title>PaperGraph NMI Mathematical Atlas</title>"
+            "<style>body{background:#0b1020;color:#e6edf3;font-family:system-ui,sans-serif;margin:20px}"
+            "canvas{background:#11182b;border:1px solid #2b3b5c;border-radius:8px;display:block;margin:12px 0}"
+            "table{border-collapse:collapse;width:100%;font-size:13px}th,td{border:1px solid #253350;padding:6px 8px;text-align:left}"
+            "th{background:#152038;color:#7ee787}code{color:#a5d6ff}#tip{color:#79c0ff;min-height:20px;font-size:13px}</style></head>"
+            f"<body><h1>PaperGraph Neural Mechanism Index — Mathematical Atlas ({len(points)} Mechanisms)</h1>"
+            f"<p>2D ABTT-Debiased NMI Projection (PC1={ev0:.1f}%, PC2={ev1:.1f}%) — colored by scientific discipline.</p>"
+            "<div id='tip'>Hover a point to inspect mechanism &amp; discipline.</div>"
+            "<canvas id='c' width='1100' height='560'></canvas>"
+            "<table><thead><tr><th>Family</th><th>Label</th><th>Size</th><th>Disciplines (Entropy)</th>"
+            "<th>Cohesion</th><th>Top Disciplines</th><th>Equations</th></tr></thead><tbody>"
+            + "".join(rows_html)
+            + "</tbody></table>"
+            f"<script>const PTS={safe_pts};"
+            "const cv=document.getElementById('c'),ctx=cv.getContext('2d'),tip=document.getElementById('tip');"
+            "if(PTS.length>0){"
+            "const pal=['#58a6ff','#7ee787','#f78166','#d2a8ff','#ffa657','#ff7b72','#79c0ff','#56d364','#e3b341','#a5d6ff'];"
+            "const dmap={};let di=0;for(const p of PTS){if(!(p.disc in dmap))dmap[p.disc]=pal[(di++)%pal.length];}"
+            "let xs=PTS.map(p=>p.x),ys=PTS.map(p=>p.y);const minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys);"
+            "const sx=x=>30+(x-minX)/(maxX-minX||1)*(cv.width-60),sy=y=>cv.height-30-(y-minY)/(maxY-minY||1)*(cv.height-60);"
+            "for(const p of PTS){p.px=sx(p.x);p.py=sy(p.y);ctx.fillStyle=dmap[p.disc];ctx.globalAlpha=0.78;ctx.beginPath();ctx.arc(p.px,p.py,3.2,0,6.283);ctx.fill();}"
+            "cv.addEventListener('mousemove',e=>{const r=cv.getBoundingClientRect(),mx=e.clientX-r.left,my=e.clientY-r.top;"
+            "let best=null,bd=100;for(const p of PTS){const d=(p.px-mx)**2+(p.py-my)**2;if(d<bd){bd=d;best=p;}}"
+            "tip.textContent=best?`${best.name} [${best.disc}] (family #${best.fam}, x=${best.x}, y=${best.y})`:'Hover a point to inspect mechanism & discipline.';});"
+            "}</script></body></html>"
+        )

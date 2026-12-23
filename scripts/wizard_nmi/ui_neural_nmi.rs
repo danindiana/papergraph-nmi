@@ -304,7 +304,7 @@ pub(crate) fn draw_neural_nmi(f: &mut Frame, app: &App, area: Rect) {
         mid_lines.push(Line::from(""));
         mid_lines.push(Line::from(Span::styled(
             format!(
-                "  Press Enter to run {}(\"{}\") on Dual Grayskull, or [7] for All-Pairs Novel Bridges!",
+                "  Press Enter to run {}(\"{}\"), or [7] Bridges · [8] Discovery Dossier · [9] Mathematical Atlas!",
                 nmi.mode.tool_name(),
                 nmi.query_input
             ),
@@ -348,7 +348,7 @@ pub(crate) fn draw_neural_nmi(f: &mut Frame, app: &App, area: Rect) {
         ])
     } else {
         Line::from(vec![
-            Span::styled(" [1-7]", Style::default().fg(NEON_CYAN)),
+            Span::styled(" [1-9]", Style::default().fg(NEON_CYAN)),
             Span::raw("Mode "),
             Span::styled("[/]", Style::default().fg(NEON_MAGENTA)),
             Span::raw("Query "),

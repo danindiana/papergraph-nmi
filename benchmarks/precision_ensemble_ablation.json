@@ -1,0 +1,79 @@
+{
+  "benchmarked_at": "2026-12-23T02:27:24Z",
+  "runs": [
+    {
+      "model": "bge-base-en-v1.5",
+      "profile": "mixed_bfp8_ffn",
+      "dim": 768,
+      "passages_per_sec": 1059.4,
+      "combined_card_power_w": 107.0,
+      "mj_per_embedding": 101.0,
+      "distinct_pair_n": 43,
+      "raw_distinct_auroc": 0.6422,
+      "abtt_distinct_auroc": 0.6178,
+      "abtt_pos_neg_sep": 0.0252,
+      "aer_total": 0
+    },
+    {
+      "model": "bge-base-en-v1.5",
+      "profile": "bf16_hifi2",
+      "dim": 768,
+      "passages_per_sec": 1055.4,
+      "combined_card_power_w": 110.0,
+      "mj_per_embedding": 104.22,
+      "distinct_pair_n": 42,
+      "raw_distinct_auroc": 0.6824,
+      "abtt_distinct_auroc": 0.7765,
+      "abtt_pos_neg_sep": 0.327,
+      "aer_total": 0
+    },
+    {
+      "model": "bge-small-en-v1.5",
+      "profile": "bfp8_hifi2",
+      "dim": 384,
+      "passages_per_sec": 2587.5,
+      "combined_card_power_w": 107.0,
+      "mj_per_embedding": 41.35,
+      "distinct_pair_n": 40,
+      "raw_distinct_auroc": 0.6693,
+      "abtt_distinct_auroc": 0.9147,
+      "abtt_pos_neg_sep": 0.3145,
+      "aer_total": 0
+    },
+    {
+      "model": "all-MiniLM-L6-v2",
+      "profile": "bfp8_hifi2",
+      "dim": 384,
+      "passages_per_sec": 3494.9,
+      "combined_card_power_w": 97.0,
+      "mj_per_embedding": 27.76,
+      "distinct_pair_n": 40,
+      "raw_distinct_auroc": 0.6933,
+      "abtt_distinct_auroc": 0.8533,
+      "abtt_pos_neg_sep": 0.2932,
+      "aer_total": 0
+    }
+  ],
+  "ensembles": [
+    {
+      "ensemble": "0.70 bge-small + 0.30 MiniLM (ABTT)",
+      "distinct_auroc": 0.9013,
+      "pos_neg_sep": 0.3081
+    },
+    {
+      "ensemble": "0.50 bge-small + 0.50 MiniLM (ABTT)",
+      "distinct_auroc": 0.8987,
+      "pos_neg_sep": 0.3038
+    },
+    {
+      "ensemble": "0.60 bge-small + 0.40 bge-base-bf16 (ABTT)",
+      "distinct_auroc": 0.8533,
+      "pos_neg_sep": 0.3028
+    },
+    {
+      "ensemble": "0.50 bge-small + 0.50 bge-base-bf16 (ABTT)",
+      "distinct_auroc": 0.8373,
+      "pos_neg_sep": 0.2998
+    }
+  ]
+}

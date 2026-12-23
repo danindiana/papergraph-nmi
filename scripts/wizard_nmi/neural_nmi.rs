@@ -126,10 +126,12 @@ pub enum NmiQueryMode {
     Composition,
     Equations,
     NovelBridges,
+    DiscoveryDossier,
+    MathAtlas,
 }
 
 impl NmiQueryMode {
-    pub const ALL: [NmiQueryMode; 7] = [
+    pub const ALL: [NmiQueryMode; 9] = [
         NmiQueryMode::NeuralSearch,
         NmiQueryMode::MechanismSimilarity,
         NmiQueryMode::CrossDomain,
@@ -137,17 +139,21 @@ impl NmiQueryMode {
         NmiQueryMode::Composition,
         NmiQueryMode::Equations,
         NmiQueryMode::NovelBridges,
+        NmiQueryMode::DiscoveryDossier,
+        NmiQueryMode::MathAtlas,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::NeuralSearch => "neural",
-            Self::MechanismSimilarity => "mech_sim",
-            Self::CrossDomain => "cross_dom",
-            Self::Counterevidence => "counterev",
-            Self::Composition => "compose",
-            Self::Equations => "equations",
-            Self::NovelBridges => "bridges",
+            Self::MechanismSimilarity => "mech",
+            Self::CrossDomain => "xdom",
+            Self::Counterevidence => "cntrev",
+            Self::Composition => "comp",
+            Self::Equations => "eqs",
+            Self::NovelBridges => "bridge",
+            Self::DiscoveryDossier => "dossier",
+            Self::MathAtlas => "atlas",
         }
     }
 
@@ -159,6 +165,8 @@ impl NmiQueryMode {
             Self::Counterevidence => "counterevidence_search",
             Self::Composition => "composition_candidates",
             Self::NovelBridges => "mine_novel_analogies",
+            Self::DiscoveryDossier => "verify_novel_bridges",
+            Self::MathAtlas => "mathematical_atlas",
         }
     }
 
@@ -170,7 +178,7 @@ impl NmiQueryMode {
             Self::Counterevidence => "gradient descent fails to converge on non-convex saddles",
             Self::Composition => "Softmax",
             Self::Equations => "exp(-E_i / (k_B T)) partition function",
-            Self::NovelBridges => "all",
+            Self::NovelBridges | Self::DiscoveryDossier | Self::MathAtlas => "all",
         }
     }
 
@@ -845,6 +853,138 @@ pub fn parse_nmi_tool_response(
                 }
             }
         }
+        NmiQueryMode::DiscoveryDossier => {
+            let cached = if v["cached_dossier"].as_bool().unwrap_or(false) {
+                "cached dossier"
+            } else {
+                "fresh triage"
+            };
+            header = format!("Autonomous Discovery Dossier ({})", cached);
+            if let Some(arr) = v["dossier_entries"].as_array() {
+                for (i, e) in arr.iter().take(15).enumerate() {
+                    let ma = &e["mechanism_a"];
+                    let mb = &e["mechanism_b"];
+                    let name_a = sanitize_tui_text(ma["name"].as_str().unwrap_or(""), 46);
+                    let name_b = sanitize_tui_text(mb["name"].as_str().unwrap_or(""), 46);
+                    let disc_a = sanitize_tui_text(ma["discipline"].as_str().unwrap_or(""), 24);
+                    let disc_b = sanitize_tui_text(mb["discipline"].as_str().unwrap_or(""), 24);
+                    let mid_a = sanitize_tui_text(ma["mechanism_id"].as_str().unwrap_or(""), 64);
+                    let prio = e["dossier_priority_score"].as_f64().unwrap_or(0.0);
+                    let disp = sanitize_tui_text(
+                        e["symbolic_disposition"].as_str().unwrap_or("insufficient_evidence"),
+                        28,
+                    );
+                    let hops = sanitize_tui_text(e["citation_hops"].as_str().unwrap_or("3+"), 12);
+                    let hyp = sanitize_tui_text(e["falsifiable_hypothesis"].as_str().unwrap_or(""), 220);
+                    let mut eqs = json_str_list(&ma["equations"], 2, 100);
+                    eqs.extend(json_str_list(&mb["equations"], 2, 100));
+                    let mut invs = json_str_list(&e["assumptions"], 3, 90);
+                    if let Some(cavs) = e["counterevidence_caveats"].as_array() {
+                        if let Some(c0) = cavs.first() {
+                            let outc = sanitize_tui_text(c0["outcome"].as_str().unwrap_or(""), 90);
+                            if !outc.is_empty() {
+                                invs.push(format!("Caveat: {}", outc));
+                            }
+                        }
+                    }
+                    let is_incompat = disp == "demonstrably_incompatible";
+                    items.push(NmiResultItem {
+                        title: format!("{} <-> {}", name_a, name_b),
+                        pivot_query: name_a.clone(),
+                        pivot_domain: disc_a.clone(),
+                        mechanism_id: mid_a,
+                        discipline: disc_a.clone(),
+                        score_badge: format!("prio={:.4} [{}]", prio, disp),
+                        headline: format!(
+                            "{:>2}. {:.4} [{}]  {} [{}] <-> {} [{}]",
+                            i + 1,
+                            prio,
+                            disp,
+                            name_a,
+                            disc_a,
+                            name_b,
+                            disc_b
+                        ),
+                        subline: sanitize_tui_text(&hyp, 115),
+                        equations: eqs,
+                        invariants: invs,
+                        snippet: hyp,
+                        citation_hops: hops,
+                        highlight_novel: !is_incompat,
+                        highlight_warn: is_incompat,
+                    });
+                }
+            }
+        }
+        NmiQueryMode::MathAtlas => {
+            let mapped = v["mechanisms_mapped"].as_u64().unwrap_or(0);
+            let k_cl = v["num_clusters"].as_u64().unwrap_or(0);
+            let comp_on = sanitize_tui_text(v["computed_on"].as_str().unwrap_or("grayskull"), 24);
+            header = format!(
+                "Mathematical Atlas: {} mechs · {} isomorphism families ({})",
+                mapped, k_cl, comp_on
+            );
+            if let Some(arr) = v["families"].as_array() {
+                for (i, fam) in arr.iter().take(20).enumerate() {
+                    let lbl = sanitize_tui_text(fam["label"].as_str().unwrap_or(""), 72);
+                    let fid = sanitize_tui_text(fam["family_id"].as_str().unwrap_or(""), 24);
+                    let sz = fam["size"].as_u64().unwrap_or(0);
+                    let nd = fam["distinct_disciplines"].as_u64().unwrap_or(0);
+                    let ent = fam["discipline_entropy"].as_f64().unwrap_or(0.0);
+                    let coh = fam["mean_intra_cosine"].as_f64().unwrap_or(0.0);
+                    let eqs = json_str_list(&fam["representative_equations"], 3, 100);
+                    let invs = json_str_list(&fam["representative_invariants"], 5, 80);
+                    let members: Vec<String> = fam["top_mechanisms"]
+                        .as_array()
+                        .map(|m_arr| {
+                            m_arr
+                                .iter()
+                                .take(5)
+                                .map(|m| {
+                                    format!(
+                                        "{} [{}]",
+                                        sanitize_tui_text(m["name"].as_str().unwrap_or(""), 30),
+                                        sanitize_tui_text(m["discipline"].as_str().unwrap_or(""), 18)
+                                    )
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let lead_pivot = fam["top_mechanisms"][0]["name"]
+                        .as_str()
+                        .map(|s| sanitize_tui_text(s, 80))
+                        .unwrap_or_else(|| lbl.clone());
+                    let lead_disc = fam["top_mechanisms"][0]["discipline"]
+                        .as_str()
+                        .map(|s| sanitize_tui_text(s, 32))
+                        .unwrap_or_default();
+                    items.push(NmiResultItem {
+                        title: format!("{} ({})", lbl, fid),
+                        pivot_query: lead_pivot,
+                        pivot_domain: lead_disc.clone(),
+                        mechanism_id: fid,
+                        discipline: format!("{} disciplines", nd),
+                        score_badge: format!("H={:.2}b · cos={:.3} · n={}", ent, coh, sz),
+                        headline: format!(
+                            "{:>2}. H={:.2}b ({} discs, n={:>3}, cos={:.3})  {}",
+                            i + 1,
+                            ent,
+                            nd,
+                            sz,
+                            coh,
+                            lbl
+                        ),
+                        subline: sanitize_tui_text(&members.join(" · "), 115),
+                        equations: eqs,
+                        invariants: invs,
+                        snippet: members.join(" · "),
+                        citation_hops: String::new(),
+                        highlight_novel: nd >= 3,
+                        highlight_warn: false,
+                    });
+                }
+            }
+        }
     }
 
     let mut flat_lines: Vec<String> = Vec::new();
@@ -866,7 +1006,11 @@ pub fn parse_nmi_tool_response(
 pub fn run_nmi_live_query(app: &mut App) {
     let mode = app.neural_nmi.mode;
     let q = sanitize_tui_text(app.neural_nmi.query_input.trim(), MAX_QUERY_INPUT_CHARS);
-    if q.is_empty() && mode != NmiQueryMode::NovelBridges {
+    let no_query_needed = matches!(
+        mode,
+        NmiQueryMode::NovelBridges | NmiQueryMode::DiscoveryDossier | NmiQueryMode::MathAtlas
+    );
+    if q.is_empty() && !no_query_needed {
         app.status_msg = "NMI query is empty.".into();
         return;
     }
@@ -929,6 +1073,42 @@ pub fn run_nmi_live_query(app: &mut App) {
                 serde_json::json!({
                     "limit": 20,
                     "min_score": 0.45,
+                    "domain_filter": eff_dom,
+                    "refresh": false
+                }),
+            )
+        }
+        NmiQueryMode::DiscoveryDossier => {
+            let eff_dom = if !dom_filter.is_empty() {
+                dom_filter
+            } else if q != "all" {
+                q.clone()
+            } else {
+                String::new()
+            };
+            (
+                "verify_novel_bridges",
+                serde_json::json!({
+                    "limit": 8,
+                    "min_score": 0.45,
+                    "domain_filter": eff_dom,
+                    "refresh": false
+                }),
+            )
+        }
+        NmiQueryMode::MathAtlas => {
+            let eff_dom = if !dom_filter.is_empty() {
+                dom_filter
+            } else if q != "all" {
+                q.clone()
+            } else {
+                String::new()
+            };
+            (
+                "mathematical_atlas",
+                serde_json::json!({
+                    "num_clusters": 14,
+                    "min_disciplines": 2,
                     "domain_filter": eff_dom,
                     "refresh": false
                 }),
@@ -1192,6 +1372,8 @@ pub fn handle_neural_nmi_key(app: &mut App, k: KeyEvent) {
         KeyCode::Char('5') => select_mode(app, NmiQueryMode::Composition),
         KeyCode::Char('6') => select_mode(app, NmiQueryMode::Equations),
         KeyCode::Char('7') => select_mode(app, NmiQueryMode::NovelBridges),
+        KeyCode::Char('8') => select_mode(app, NmiQueryMode::DiscoveryDossier),
+        KeyCode::Char('9') => select_mode(app, NmiQueryMode::MathAtlas),
         KeyCode::Char('/') => {
             app.neural_nmi.editing_query = true;
             app.neural_nmi.editing_domain = false;
@@ -1443,6 +1625,46 @@ mod tests {
         assert_eq!(items[0].pivot_query, "Boltzmann Distribution");
         assert_eq!(items[0].citation_hops, "3+");
         assert!(lines.iter().all(|l| !l.contains('\x1b') && !l.contains('\r')));
+
+        // Also test DiscoveryDossier & MathAtlas parsing + ANSI sanitization
+        let dos_resp = serde_json::json!({
+            "available": true,
+            "count": 1,
+            "total_ms": 12.0,
+            "dossier_entries": [{
+                "dossier_priority_score": 0.85,
+                "symbolic_disposition": "structurally_analogous",
+                "citation_hops": "3+",
+                "falsifiable_hypothesis": "Test \x1b[31mduality\x1b[0m",
+                "mechanism_a": { "mechanism_id": "m1", "name": "Softmax", "discipline": "machine_learning" },
+                "mechanism_b": { "mechanism_id": "m2", "name": "Boltzmann", "discipline": "statistical_physics" }
+            }]
+        });
+        let (_dh, d_items, d_lines, _dn) = parse_nmi_tool_response(NmiQueryMode::DiscoveryDossier, &dos_resp);
+        assert_eq!(d_items.len(), 1);
+        assert!(d_lines.iter().all(|l| !l.contains('\x1b')));
+
+        let atl_resp = serde_json::json!({
+            "available": true,
+            "count": 1,
+            "mechanisms_mapped": 1512,
+            "num_clusters": 14,
+            "computed_on": "grayskull_silicon",
+            "total_ms": 40.0,
+            "families": [{
+                "family_id": "atlas_fam_01",
+                "label": "\x1b]0;pwn\x07Shannon Entropy / Entropy Rate",
+                "size": 111,
+                "distinct_disciplines": 9,
+                "discipline_entropy": 2.37,
+                "mean_intra_cosine": 0.34,
+                "top_mechanisms": [{ "name": "Shannon Entropy", "discipline": "information_theory" }]
+            }]
+        });
+        let (_ah, a_items, a_lines, _an) = parse_nmi_tool_response(NmiQueryMode::MathAtlas, &atl_resp);
+        assert_eq!(a_items.len(), 1);
+        assert_eq!(a_items[0].pivot_query, "Shannon Entropy");
+        assert!(a_lines.iter().all(|l| !l.contains('\x1b') && !l.contains('\x07')));
     }
 
     #[test]
