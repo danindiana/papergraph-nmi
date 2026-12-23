@@ -154,10 +154,11 @@ def test_nmi_schema_registration_and_readonly_gating() -> None:
         "composition_candidates",
         "neural_index_status",
         "reindex_corpus",
+        "mine_novel_analogies",
     }
     assert expected_new.issubset(set(ALL_TOOL_NAMES))
-    assert len(TOOL_DEFINITIONS) == 25
-    assert len(READONLY_TOOL_NAMES) == 23
+    assert len(TOOL_DEFINITIONS) == 26
+    assert len(READONLY_TOOL_NAMES) == 24
     assert "reindex_corpus" not in READONLY_TOOL_NAMES
     for ro_tool in expected_new - {"reindex_corpus"}:
         assert ro_tool in READONLY_TOOL_NAMES
@@ -229,19 +230,33 @@ def test_all_seven_nmi_tools_end_to_end(tmp_path: Path) -> None:
     with pytest.raises(PermissionError):
         ro_handler.dispatch_tool("reindex_corpus", {})
 
-    # 8. JSON-RPC tools/list exposes all 25 tools
+    # 8. JSON-RPC tools/list exposes all 26 tools (24 readonly)
     rpc_list, _ = handler.handle_jsonrpc(
         {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
         session_id=None,
         client_ip="127.0.0.1",
     )
-    assert len(rpc_list["result"]["tools"]) == 25
+    assert len(rpc_list["result"]["tools"]) == 26
     ro_list, _ = ro_handler.handle_jsonrpc(
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
         session_id=None,
         client_ip="127.0.0.1",
     )
-    assert len(ro_list["result"]["tools"]) == 23
+    assert len(ro_list["result"]["tools"]) == 24
+
+    # 9. mine_novel_analogies (all-pairs cross-domain discovery + caching)
+    mined = handler.dispatch_tool("mine_novel_analogies", {"limit": 10, "min_score": -1.0, "refresh": True})
+    assert mined["available"] is True
+    assert mined["mechanisms_swept"] >= 2
+    assert mined["count"] >= 1
+    assert any(
+        {b["mechanism_a"]["mechanism_id"], b["mechanism_b"]["mechanism_id"]} == {"mech_softmax", "mech_boltzmann"}
+        for b in mined["novel_bridges"]
+    )
+    # Second call hits persistent novel_analogies.json cache
+    mined_cached = handler.dispatch_tool("mine_novel_analogies", {"limit": 10, "min_score": -1.0, "refresh": False})
+    assert mined_cached["cached_mining_queue"] is True
+    assert mined_cached["count"] == mined["count"]
 
     retrieval.shutdown()
 
@@ -333,4 +348,105 @@ def test_nmi_adversarial_edge_cases_and_degradation(tmp_path: Path) -> None:
         res = handler.dispatch_tool(tool, args)
         assert res["available"] is False and res["degraded"] is True
 
+    # Watchdog must flag critical coprocessor outage + stale job warning
+    wd = st["watchdog"]
+    assert wd["overall_status"] == "critical"
+    codes = {a["code"] for a in wd["alerts"]}
+    assert "COPROCESSOR_UNREACHABLE" in codes
+    assert "REINDEX_STALE_INTERRUPTED" in codes
+
     ret.shutdown()
+
+
+def test_nmi_atomic_delta_append_and_watchdog_alerts(tmp_path: Path) -> None:
+    """Verify atomic delta append deduplication, manifest backup, and PCIe AER / thermal watchdog alerts."""
+    idx_dir = tmp_path / "nmi_delta"
+    coproc = _FakeCoprocessor()
+    store = _populate_synthetic_nmi(idx_dir, coproc)
+    assert len(store.existing_item_ids("abstracts")) == 2
+
+    # Append 1 duplicate + 1 genuinely new abstract atomically
+    new_vecs, _ = coproc.embed(["dup", "quantum entanglement entropy"], dtype="f16")
+    new_rows = [
+        ("abs:p1", "p1", "", "research_article", "Duplicate Title", "Should be deduplicated.", "{}"),
+        ("abs:p3", "p3", "", "research_article", "Quantum Entanglement Entropy", "Area law entanglement scaling.", "{}"),
+    ]
+    res = store.append_space_atomic("abstracts", new_vecs, new_rows)
+    assert res["count"] == 3
+    assert res["delta_added"] == 1
+    assert "abs:p3" in store.existing_item_ids("abstracts")
+
+    # Manifest snapshot written on update
+    manifest = store.read_manifest()
+    manifest["spaces"]["abstracts"] = res
+    store.write_manifest(manifest)
+    assert store.manifest_prev_path().exists()
+
+    # Dim mismatch & non-finite delta vectors must fail loudly without corrupting existing slab
+    with pytest.raises(ValueError):
+        store.append_space_atomic("abstracts", np.zeros((1, 768), dtype=np.float16), [("abs:bad", "bad", "", "", "", "", "{}")])
+    with pytest.raises(ValueError):
+        store.append_space_atomic("abstracts", np.full((1, 384), np.nan, dtype=np.float16), [("abs:nan", "nan", "", "", "", "", "{}")])
+    assert store.get_space("abstracts").count == 3  # type: ignore[union-attr]
+
+    # Malformed non-dict novel_analogies.json handled cleanly
+    store.novel_analogies_path().write_text("[1, 2, 3]", encoding="utf-8")
+    assert store.read_novel_analogies() is None
+
+    # Symbolic edge exclusion & refresh throttle in mine_novel_analogies
+    pdb = tmp_path / "p_edge.db"
+    cdb = tmp_path / "c_edge.db"
+    sqlite3.connect(pdb).close()
+    conn = sqlite3.connect(cdb)
+    conn.execute(
+        "CREATE TABLE scientific_relationships (source_id TEXT, target_id TEXT, lifecycle_state TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE formal_mechanisms (mechanism_id TEXT, source_entities_json TEXT, source_passages_json TEXT, lifecycle_state TEXT)"
+    )
+    # Link mech_softmax <-> mech_boltzmann symbolically -> must be excluded from novel bridges!
+    conn.execute(
+        "INSERT INTO scientific_relationships VALUES ('mech_softmax', 'mech_boltzmann', 'current')"
+    )
+    conn.commit()
+    conn.close()
+
+    cfg = PGISConfig(
+        api_token="test_token_123456789012345678901234",
+        db_path=pdb,
+        consolidation_db_path=cdb,
+        nmi_index_dir=idx_dir,
+        nmi_coprocessor_url="http://mock-grayskull:8889",
+    )
+    ret = RetrievalService(cfg)
+    ret.nmi_coprocessor = coproc  # type: ignore[assignment]
+    res1, _ = ret.mine_novel_analogies(limit=10, min_score=-1.0, refresh=True)
+    assert res1["available"] is True
+    assert not any(
+        {b["mechanism_a"]["mechanism_id"], b["mechanism_b"]["mechanism_id"]} == {"mech_softmax", "mech_boltzmann"}
+        for b in res1["novel_bridges"]
+    )
+    # Immediate second refresh=True must be throttled by 10s cooldown
+    res2, cached2 = ret.mine_novel_analogies(limit=10, min_score=-1.0, refresh=True)
+    assert cached2 is True and res2["refresh_throttled"] is True
+    ret.shutdown()
+
+    # Watchdog PCIe AER + thermal critical alert checks
+    wd = RetrievalService._evaluate_nmi_watchdog(
+        spaces_summary={sp: {"indexed": sp != "equations"} for sp in ALL_NMI_SPACES},
+        corpus_papers=10000,
+        indexed_abstracts=6000,
+        coverage_pct=60.0,
+        job_status={"state": "completed"},
+        telemetry={
+            "reachable": True,
+            "combined_card_power_w": 115.0,
+            "cards": [
+                {"device_id": 0, "board": "Grayskull e150", "temp_c": 88.2, "aer_total": 2},
+                {"device_id": 1, "board": "Grayskull e75", "temp_c": 77.5, "aer_total": 0},
+            ],
+        },
+    )
+    assert wd["overall_status"] == "critical"
+    codes = {a["code"] for a in wd["alerts"]}
+    assert {"SPACES_MISSING", "INDEX_DRIFT", "PCIE_AER_NONZERO", "CARD_TEMP_CRITICAL", "CARD_TEMP_HIGH"} <= codes

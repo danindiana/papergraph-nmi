@@ -219,7 +219,7 @@ def _embed_batched_pipelined(
             "passages": 0, "wall_s": 0.0, "passages_per_sec": 0.0, "e150_chunks": 0, "e75_chunks": 0
         }
 
-    out = np.empty((total, 384), dtype=np.float16)
+    out: np.ndarray | None = None
     e150_c = 0
     e75_c = 0
     done = 0
@@ -237,6 +237,9 @@ def _embed_batched_pipelined(
 
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="nmi-embed") as pool:
         for s, e, arr, meta in pool.map(_run_one, batches):
+            if out is None:
+                dim = int(arr.shape[1]) if arr.ndim == 2 and arr.shape[1] > 0 else 384
+                out = np.empty((total, dim), dtype=np.float16)
             out[s:e] = arr
             e150_c += meta.get("e150_chunks", 0)
             e75_c += meta.get("e75_chunks", 0)
@@ -244,6 +247,9 @@ def _embed_batched_pipelined(
             if progress_cb is not None:
                 elapsed = max(1e-3, time.perf_counter() - t0)
                 progress_cb(done, total, done / elapsed)
+
+    if out is None:
+        out = np.zeros((0, 384), dtype=np.float16)
 
     wall_s = max(1e-6, time.perf_counter() - t0)
     return out, {
@@ -290,6 +296,7 @@ class NMIIndexer:
         spaces: list[str] | None = None,
         max_passages_per_paper: int = 5,
         max_equations: int = 60000,
+        incremental: bool = False,
     ) -> dict[str, Any]:
         selected = list(dict.fromkeys(s for s in (spaces or list(ALL_NMI_SPACES)) if s in ALL_NMI_SPACES))
         if not selected:
@@ -303,9 +310,11 @@ class NMIIndexer:
                     "job_status": self.store.read_job_status(),
                 }
             self._cancel_event.clear()
-            job_id = f"nmi_reindex_{int(time.time())}"
+            mode_tag = "delta" if incremental else "reindex"
+            job_id = f"nmi_{mode_tag}_{int(time.time())}"
             init_status = {
                 "job_id": job_id,
+                "mode": "incremental" if incremental else "full",
                 "state": "running",
                 "requested_spaces": selected,
                 "spaces_completed": [],
@@ -321,13 +330,13 @@ class NMIIndexer:
             self.store.write_job_status(init_status)
             th = threading.Thread(
                 target=self._run_job_thread,
-                args=(job_id, selected, max_passages_per_paper, max_equations),
+                args=(job_id, selected, max_passages_per_paper, max_equations, incremental),
                 name="pgis-nmi-reindex",
                 daemon=True,
             )
             self._active_thread = th
             th.start()
-            return {"accepted": True, "job_id": job_id, "job_status": init_status}
+            return {"accepted": True, "job_id": job_id, "mode": init_status["mode"], "job_status": init_status}
 
     def _run_job_thread(
         self,
@@ -335,12 +344,14 @@ class NMIIndexer:
         spaces: list[str],
         max_passages_per_paper: int,
         max_equations: int,
+        incremental: bool = False,
     ) -> None:
         try:
             self.run_reindex_sync(
                 spaces=spaces,
                 max_passages_per_paper=max_passages_per_paper,
                 max_equations=max_equations,
+                incremental=incremental,
                 job_id=job_id,
             )
         except Exception as exc:
@@ -784,10 +795,12 @@ class NMIIndexer:
         spaces: list[str] | None = None,
         max_passages_per_paper: int = 5,
         max_equations: int = 60000,
+        incremental: bool = False,
         job_id: str | None = None,
     ) -> dict[str, Any]:
         selected = list(dict.fromkeys(s for s in (spaces or list(ALL_NMI_SPACES)) if s in ALL_NMI_SPACES))
-        job_id = job_id or f"nmi_sync_{int(time.time())}"
+        mode = "incremental" if incremental else "full"
+        job_id = job_id or f"nmi_{mode}_{int(time.time())}"
         t_job = time.perf_counter()
 
         health = self.coproc.health(timeout=5.0)
@@ -801,6 +814,7 @@ class NMIIndexer:
 
         job_st = {
             "job_id": job_id,
+            "mode": mode,
             "state": "running",
             "requested_spaces": selected,
             "spaces_completed": [],
@@ -831,6 +845,42 @@ class NMIIndexer:
                     self.store.write_job_status(job_st)
             return _cb
 
+        def _index_appendable_space(
+            sp_name: str,
+            texts: list[str],
+            rows: list[tuple[str, str, str, str, str, str, str]],
+        ) -> tuple[int, dict[str, Any]]:
+            existing_h = self.store.get_space(sp_name) if incremental else None
+            if incremental and existing_h is not None and existing_h.count > 0:
+                existing_ids = self.store.existing_item_ids(sp_name)
+                d_texts: list[str] = []
+                d_rows: list[tuple[str, str, str, str, str, str, str]] = []
+                for t_val, r_val in zip(texts, rows):
+                    if str(r_val[0]) not in existing_ids:
+                        d_texts.append(t_val)
+                        d_rows.append(r_val)
+                if not d_rows:
+                    perf_skip = {"passages": 0, "delta_added": 0, "skipped_up_to_date": True, "wall_s": 0.0, "passages_per_sec": 0.0}
+                    return 0, perf_skip
+                vecs, perf = _embed_batched_pipelined(
+                    self.coproc, d_texts, batch_size=512, seq_len=128, progress_cb=_update_prog(sp_name)
+                )
+                smeta = self.store.append_space_atomic(sp_name, vecs, d_rows)
+                perf["delta_added"] = int(smeta.get("delta_added", len(d_rows)))
+                perf["mode"] = "incremental"
+                smeta["perf"] = perf
+                manifest["spaces"][sp_name] = smeta
+                return perf["delta_added"], perf
+
+            vecs, perf = _embed_batched_pipelined(
+                self.coproc, texts, batch_size=512, seq_len=128, progress_cb=_update_prog(sp_name)
+            )
+            smeta = self.store.write_space_atomic(sp_name, vecs, rows)
+            perf["mode"] = "full"
+            smeta["perf"] = perf
+            manifest["spaces"][sp_name] = smeta
+            return len(rows), perf
+
         for sp in selected:
             if self._cancel_event.is_set():
                 job_st["state"] = "cancelled"
@@ -838,99 +888,98 @@ class NMIIndexer:
                 self.store.write_job_status(job_st)
                 return job_st
 
-            logger.info("NMI indexing space=%s ...", sp)
+            logger.info("NMI indexing space=%s mode=%s ...", sp, mode)
             job_st["active_space"] = sp
             job_st["active_done"] = 0
             self.store.write_job_status(job_st)
 
             if sp == "abstracts":
                 texts, rows = self._extract_abstracts()
-                vecs, perf = _embed_batched_pipelined(self.coproc, texts, batch_size=512, seq_len=128, progress_cb=_update_prog(sp))
-                smeta = self.store.write_space_atomic(sp, vecs, rows)
-                smeta["perf"] = perf
-                manifest["spaces"][sp] = smeta
-                total_vecs += len(rows)
+                added, perf = _index_appendable_space(sp, texts, rows)
+                total_vecs += added
                 per_space_perf[sp] = perf
 
             elif sp == "passages":
                 texts, rows = self._extract_passages(max_per_paper=max_passages_per_paper)
-                vecs, perf = _embed_batched_pipelined(self.coproc, texts, batch_size=512, seq_len=128, progress_cb=_update_prog(sp))
-                smeta = self.store.write_space_atomic(sp, vecs, rows)
-                smeta["perf"] = perf
-                manifest["spaces"][sp] = smeta
-                total_vecs += len(rows)
+                added, perf = _index_appendable_space(sp, texts, rows)
+                total_vecs += added
                 per_space_perf[sp] = perf
 
             elif sp == "mechanisms":
                 texts, rows, in_t, in_r, out_t, out_r = self._extract_mechanisms()
-                vecs, perf = _embed_batched_pipelined(self.coproc, texts, batch_size=256, seq_len=128, progress_cb=_update_prog(sp))
-                smeta = self.store.write_space_atomic("mechanisms", vecs, rows)
-                smeta["perf"] = perf
-                manifest["spaces"]["mechanisms"] = smeta
+                existing_ids = self.store.existing_item_ids("mechanisms") if incremental else set()
+                new_count = sum(1 for r in rows if str(r[0]) not in existing_ids)
+                if incremental and existing_ids and new_count == 0 and self.store.get_space("mech_inputs") is not None:
+                    per_space_perf[sp] = {"passages": 0, "delta_added": 0, "skipped_up_to_date": True, "wall_s": 0.0, "passages_per_sec": 0.0}
+                else:
+                    vecs, perf = _embed_batched_pipelined(self.coproc, texts, batch_size=256, seq_len=128, progress_cb=_update_prog(sp))
+                    smeta = self.store.write_space_atomic("mechanisms", vecs, rows)
+                    perf["delta_added"] = new_count if incremental else len(rows)
+                    perf["mode"] = "incremental_recalibrate" if incremental else "full"
+                    smeta["perf"] = perf
+                    manifest["spaces"]["mechanisms"] = smeta
 
-                in_vecs, _in_perf = _embed_batched_pipelined(self.coproc, in_t, batch_size=256, seq_len=128)
-                out_vecs, _out_perf = _embed_batched_pipelined(self.coproc, out_t, batch_size=256, seq_len=128)
-                manifest["spaces"]["mech_inputs"] = self.store.write_space_atomic("mech_inputs", in_vecs, in_r)
-                manifest["spaces"]["mech_outputs"] = self.store.write_space_atomic("mech_outputs", out_vecs, out_r)
-                total_vecs += len(rows) + len(in_r) + len(out_r)
-                per_space_perf[sp] = perf
+                    in_vecs, _in_perf = _embed_batched_pipelined(self.coproc, in_t, batch_size=256, seq_len=128)
+                    out_vecs, _out_perf = _embed_batched_pipelined(self.coproc, out_t, batch_size=256, seq_len=128)
+                    manifest["spaces"]["mech_inputs"] = self.store.write_space_atomic("mech_inputs", in_vecs, in_r)
+                    manifest["spaces"]["mech_outputs"] = self.store.write_space_atomic("mech_outputs", out_vecs, out_r)
+                    total_vecs += len(rows) + len(in_r) + len(out_r)
+                    per_space_perf[sp] = perf
 
             elif sp == "equations":
                 texts, rows = self._extract_equations(max_equations=max_equations)
-                vecs, perf = _embed_batched_pipelined(self.coproc, texts, batch_size=512, seq_len=128, progress_cb=_update_prog(sp))
-                smeta = self.store.write_space_atomic(sp, vecs, rows)
-                smeta["perf"] = perf
-                manifest["spaces"][sp] = smeta
-                total_vecs += len(rows)
+                added, perf = _index_appendable_space(sp, texts, rows)
+                total_vecs += added
                 per_space_perf[sp] = perf
 
             elif sp == "graph_relations":
                 texts, rows = self._extract_graph_relations()
-                vecs, perf = _embed_batched_pipelined(self.coproc, texts, batch_size=512, seq_len=128, progress_cb=_update_prog(sp))
-                smeta = self.store.write_space_atomic(sp, vecs, rows)
-                smeta["perf"] = perf
-                manifest["spaces"][sp] = smeta
-                total_vecs += len(rows)
+                added, perf = _index_appendable_space(sp, texts, rows)
+                total_vecs += added
                 per_space_perf[sp] = perf
 
             elif sp == "counterevidence":
                 texts, rows = self._extract_counterevidence()
-                vecs, perf = _embed_batched_pipelined(self.coproc, texts, batch_size=512, seq_len=128, progress_cb=_update_prog(sp))
-                smeta = self.store.write_space_atomic(sp, vecs, rows)
-                smeta["perf"] = perf
-                manifest["spaces"][sp] = smeta
-                total_vecs += len(rows)
+                added, perf = _index_appendable_space(sp, texts, rows)
+                total_vecs += added
                 per_space_perf[sp] = perf
 
             elif sp == "nmi_analogies":
                 texts, rows, disciplines = self._extract_nmi_analogies()
-                vecs_raw, perf = _embed_batched_pipelined(self.coproc, texts, batch_size=512, seq_len=128, progress_cb=_update_prog(sp))
-                # Fit ABTT isotropic centering on FormalMechanism nodes (rows with non-empty mechanism_id)
-                vecs_f32 = vecs_raw.astype(np.float32)
-                mech_idx = [i for i, r in enumerate(rows) if r[2]]
-                fit_vecs = vecs_f32[mech_idx] if len(mech_idx) >= 32 else vecs_f32
-                fit_discs = [disciplines[i] for i in mech_idx] if len(mech_idx) >= 32 else disciplines
-                mean_vec, P_nmi = _compute_orthogonal_domain_debias_matrix(
-                    fit_vecs, fit_discs, n_abtt_pcs=2, n_domain_components=0, strength=0.70
-                )
-                self.store.save_debias_projection(P_nmi, mean_vec=mean_vec)
-                vecs_centered = vecs_f32 - mean_vec
+                existing_ids = self.store.existing_item_ids("nmi_analogies") if incremental else set()
+                new_count = sum(1 for r in rows if str(r[0]) not in existing_ids)
+                if incremental and existing_ids and new_count == 0 and self.store.load_debias_projection() is not None:
+                    per_space_perf[sp] = {"passages": 0, "delta_added": 0, "skipped_up_to_date": True, "wall_s": 0.0, "passages_per_sec": 0.0}
+                else:
+                    vecs_raw, perf = _embed_batched_pipelined(self.coproc, texts, batch_size=512, seq_len=128, progress_cb=_update_prog(sp))
+                    # Fit ABTT isotropic centering on FormalMechanism nodes (rows with non-empty mechanism_id)
+                    vecs_f32 = vecs_raw.astype(np.float32)
+                    mech_idx = [i for i, r in enumerate(rows) if r[2]]
+                    fit_vecs = vecs_f32[mech_idx] if len(mech_idx) >= 32 else vecs_f32
+                    fit_discs = [disciplines[i] for i in mech_idx] if len(mech_idx) >= 32 else disciplines
+                    mean_vec, P_nmi = _compute_orthogonal_domain_debias_matrix(
+                        fit_vecs, fit_discs, n_abtt_pcs=2, n_domain_components=0, strength=0.70
+                    )
+                    self.store.save_debias_projection(P_nmi, mean_vec=mean_vec)
+                    vecs_centered = vecs_f32 - mean_vec
 
-                proj_out = np.empty_like(vecs_f32)
-                proj_dev_ms = 0.0
-                for s in range(0, vecs_centered.shape[0], 2048):
-                    e = min(vecs_centered.shape[0], s + 2048)
-                    chunk_p, dms = self.coproc.project(vecs_centered[s:e], P_nmi, l2_normalize=True)
-                    proj_out[s:e] = chunk_p
-                    proj_dev_ms += dms
-                smeta = self.store.write_space_atomic(sp, proj_out.astype(np.float16), rows)
-                perf["debias_proj_device_ms"] = round(proj_dev_ms, 2)
-                perf["abtt_pcs"] = 2
-                perf["abtt_strength"] = 0.70
-                smeta["perf"] = perf
-                manifest["spaces"][sp] = smeta
-                total_vecs += len(rows)
-                per_space_perf[sp] = perf
+                    proj_out = np.empty_like(vecs_f32)
+                    proj_dev_ms = 0.0
+                    for s in range(0, vecs_centered.shape[0], 2048):
+                        e = min(vecs_centered.shape[0], s + 2048)
+                        chunk_p, dms = self.coproc.project(vecs_centered[s:e], P_nmi, l2_normalize=True)
+                        proj_out[s:e] = chunk_p
+                        proj_dev_ms += dms
+                    smeta = self.store.write_space_atomic(sp, proj_out.astype(np.float16), rows)
+                    perf["debias_proj_device_ms"] = round(proj_dev_ms, 2)
+                    perf["abtt_pcs"] = 2
+                    perf["abtt_strength"] = 0.70
+                    perf["delta_added"] = new_count if incremental else len(rows)
+                    perf["mode"] = "incremental_recalibrate" if incremental else "full"
+                    smeta["perf"] = perf
+                    manifest["spaces"][sp] = smeta
+                    total_vecs += len(rows)
+                    per_space_perf[sp] = perf
 
             job_st["spaces_completed"].append(sp)
             job_st["total_vectors_indexed"] = total_vecs
@@ -949,6 +998,7 @@ class NMIIndexer:
         manifest["last_indexed_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         manifest["last_run_stats"] = {
             "job_id": job_id,
+            "mode": mode,
             "spaces_rebuilt": selected,
             "total_vectors_this_run": total_vecs,
             "wall_s": round(wall_total, 2),

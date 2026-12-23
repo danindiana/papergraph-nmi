@@ -1,6 +1,6 @@
 """Hybrid Neural-Symbolic Retrieval & Neural Mechanism Index (NMI) tools for PGIS.
 
-Implements the 7 Tenstorrent Grayskull-backed MCP tools complementing the existing 18 PGIS tools:
+Implements the 8 Tenstorrent Grayskull-backed MCP tools complementing the existing 18 PGIS tools:
   19. neural_search
   20. mechanism_similarity
   21. cross_domain_search
@@ -8,12 +8,16 @@ Implements the 7 Tenstorrent Grayskull-backed MCP tools complementing the existi
   23. composition_candidates
   24. neural_index_status
   25. reindex_corpus
+  26. mine_novel_analogies
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import math
+import sqlite3
+import threading
 import time
 from typing import Any
 
@@ -156,6 +160,92 @@ class _NeuralToolsMixin:
         except Exception:
             pass
         return rel_map
+
+    def _load_mech_graph_context(self) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+        """Load lightweight mechanism relationship adjacency + paper-hash sets from consolidation.db (TTL 60s)."""
+        now = time.monotonic()
+        cache = getattr(self, "_nmi_graph_ctx_cache", None)
+        if cache is not None and (now - cache[0]) < 60.0:
+            return cache[1], cache[2]
+
+        adj: dict[str, set[str]] = {}
+        mech_papers: dict[str, set[str]] = {}
+        cdb = (
+            getattr(self.config, "consolidation_db_path", None)
+            or getattr(self.config, "consolidation_db", None)
+        )
+        if cdb is None:
+            return adj, mech_papers
+        try:
+            conn = sqlite3.connect(f"file:{cdb}?mode=ro", uri=True, timeout=5.0)
+            try:
+                for src, tgt in conn.execute(
+                    "SELECT source_id, target_id FROM scientific_relationships "
+                    "WHERE COALESCE(lifecycle_state, 'current') != 'rejected' "
+                    "AND source_id IS NOT NULL AND target_id IS NOT NULL"
+                ):
+                    s_id = str(src).strip()
+                    t_id = str(tgt).strip()
+                    if s_id and t_id and s_id != t_id:
+                        adj.setdefault(s_id, set()).add(t_id)
+                        adj.setdefault(t_id, set()).add(s_id)
+
+                for mid, raw_ents, raw_pass in conn.execute(
+                    "SELECT mechanism_id, source_entities_json, source_passages_json "
+                    "FROM formal_mechanisms "
+                    "WHERE COALESCE(lifecycle_state, 'current') NOT IN ('rejected', 'superseded')"
+                ):
+                    mid_s = str(mid).strip()
+                    if not mid_s:
+                        continue
+                    papers: set[str] = set()
+                    for raw_col in (raw_ents, raw_pass):
+                        if not raw_col:
+                            continue
+                        try:
+                            parsed = json.loads(raw_col)
+                        except (TypeError, ValueError):
+                            parsed = None
+                        if isinstance(parsed, list):
+                            for item in parsed:
+                                if isinstance(item, dict):
+                                    ph = item.get("paper_hash") or item.get("paper_name") or item.get("paper_id")
+                                    if ph:
+                                        papers.add(str(ph).strip())
+                                elif isinstance(item, str) and item.strip():
+                                    papers.add(item.strip()[:80])
+                    if papers:
+                        mech_papers[mid_s] = papers
+            finally:
+                conn.close()
+        except Exception as exc:
+            logger.debug("Could not load mechanism graph context: %s", exc)
+
+        self._nmi_graph_ctx_cache = (now, adj, mech_papers)
+        return adj, mech_papers
+
+    @staticmethod
+    def _citation_hop_distance(
+        src_id: str,
+        dst_id: str,
+        adj: dict[str, set[str]],
+        mech_papers: dict[str, set[str]],
+    ) -> tuple[str, float]:
+        """Estimate citation/graph hop distance between two mechanisms & return `(hops_label, novelty_bonus)`."""
+        if not src_id or not dst_id or src_id == dst_id:
+            return ("0", 0.0)
+        p_src = mech_papers.get(src_id)
+        p_dst = mech_papers.get(dst_id)
+        if p_src and p_dst and (p_src & p_dst):
+            return ("0", 0.0)
+        nbrs_src = adj.get(src_id)
+        if nbrs_src:
+            if dst_id in nbrs_src:
+                return ("1", 0.0)
+            nbrs_dst = adj.get(dst_id)
+            if nbrs_dst and (nbrs_src & nbrs_dst):
+                return ("2", 0.02)
+        return ("3+", 0.05)
 
     # ── Tool 19: neural_search ───────────────────────────────────────────────
 
@@ -523,6 +613,7 @@ class _NeuralToolsMixin:
         limit: int = 10,
         min_score: float = 0.25,
         include_senses: bool = True,
+        boost_citation_distance: bool = True,
     ) -> tuple[dict[str, Any], bool]:
         limit = max(1, min(self.config.max_results, int(limit)))
 
@@ -565,6 +656,9 @@ class _NeuralToolsMixin:
                 "nmi_analogies", q_vec, limit=limit * 8, min_score=min_score, oversample=6
             )
             rel_map = self._fetch_mech_relationships_map(seed_id) if seed_id else {}
+            adj, mech_papers = (
+                self._load_mech_graph_context() if (boost_citation_distance and seed_id) else ({}, {})
+            )
 
             # Enforce genuine cross-domain separation & discipline diversity!
             cross_hits: list[dict[str, Any]] = []
@@ -588,6 +682,12 @@ class _NeuralToolsMixin:
                 )
                 # Also admit multi-domain mechanisms that bring at least one genuinely distinct new domain
                 novel_domains = sorted(cand_domains - excluded_domains)
+                base_score = float(h["neural_score"])
+                if boost_citation_distance and seed_id and mid:
+                    cit_hops, cit_bonus = self._citation_hop_distance(seed_id, mid, adj, mech_papers)
+                else:
+                    cit_hops, cit_bonus = ("unknown", 0.0)
+                final_score = round(base_score + cit_bonus, 5)
                 entry = {
                     "item_id": h["item_id"],
                     "node_kind": node_kind,
@@ -597,7 +697,10 @@ class _NeuralToolsMixin:
                     "domains": sorted(cand_domains),
                     "novel_target_domains": novel_domains,
                     "strictly_disjoint_domain": is_strictly_cross,
-                    "nmi_analogy_score": float(h["neural_score"]),
+                    "nmi_analogy_score": base_score,
+                    "citation_hops": cit_hops,
+                    "citation_distance_bonus": round(cit_bonus, 4),
+                    "final_analogy_score": final_score,
                     "equations": extra.get("equations") or [],
                     "invariants": extra.get("invariants") or [],
                     "structural_card": h.get("snippet") or "",
@@ -614,9 +717,9 @@ class _NeuralToolsMixin:
                 if len(cross_hits) >= limit:
                     break
 
-            # Sort strictly disjoint cross-domain analogies first, then by NMI score
+            # Sort strictly disjoint cross-domain analogies first, then by boosted final score
             cross_hits.sort(
-                key=lambda x: (1 if x["strictly_disjoint_domain"] else 0, x["nmi_analogy_score"]),
+                key=lambda x: (1 if x["strictly_disjoint_domain"] else 0, x["final_analogy_score"]),
                 reverse=True,
             )
             final = cross_hits[:limit]
@@ -630,6 +733,7 @@ class _NeuralToolsMixin:
                     {"mechanism_id": seed_id, "name": seed.get("name")} if seed else None
                 ),
                 "domain_debiasing_active": self.nmi_store.load_debias_projection() is not None,
+                "citation_distance_boost_active": bool(boost_citation_distance),
                 "distinct_target_domains_reached": len(unique_target_domains),
                 "target_domains": unique_target_domains,
                 "coprocessor_embed_ms": round(float(emb_meta.get("wall_ms", 0.0)), 2),
@@ -646,6 +750,7 @@ class _NeuralToolsMixin:
                 "limit": limit,
                 "min_score": round(min_score, 3),
                 "include_senses": include_senses,
+                "boost_citation_distance": boost_citation_distance,
             },
             _compute,
         )
@@ -1007,9 +1112,143 @@ class _NeuralToolsMixin:
             "reindex_job": job_status,
             "reindex_active": reindex_active,
         }
+        tel: dict[str, Any] | None = None
         if include_telemetry:
-            out["coprocessor_telemetry"] = self.nmi_coprocessor.telemetry(timeout=4.0)
+            tel = self.nmi_coprocessor.telemetry(timeout=4.0)
+            out["coprocessor_telemetry"] = tel
+        out["watchdog"] = self._evaluate_nmi_watchdog(
+            spaces_summary=spaces_summary,
+            corpus_papers=corpus_papers,
+            indexed_abstracts=abs_count,
+            coverage_pct=coverage_pct,
+            job_status=job_status,
+            telemetry=tel,
+        )
         return out, False
+
+    @staticmethod
+    def _evaluate_nmi_watchdog(
+        *,
+        spaces_summary: dict[str, Any],
+        corpus_papers: int,
+        indexed_abstracts: int,
+        coverage_pct: float,
+        job_status: dict[str, Any],
+        telemetry: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """Compute hardware watchdog & index drift alerts (PCIe AER, thermals, reachability, drift)."""
+        alerts: list[dict[str, str]] = []
+        missing_spaces = [sp for sp, info in spaces_summary.items() if not info.get("indexed")]
+        if missing_spaces:
+            alerts.append(
+                {
+                    "severity": "warning",
+                    "code": "SPACES_MISSING",
+                    "message": f"Unindexed NMI spaces: {', '.join(missing_spaces)}",
+                }
+            )
+        if job_status.get("stale_job_recovered"):
+            alerts.append(
+                {
+                    "severity": "warning",
+                    "code": "REINDEX_STALE_INTERRUPTED",
+                    "message": "Previous reindex job was interrupted before completion; run incremental sync.",
+                }
+            )
+
+        unindexed_papers = max(0, corpus_papers - indexed_abstracts) if corpus_papers > 0 else 0
+        # Papers without summaries (~4-5%) are normal, so warn if coverage drops below 90% or unindexed > 3000
+        drift_warning = bool(
+            corpus_papers > 0 and (coverage_pct < 90.0 or unindexed_papers > 3000)
+        )
+        if drift_warning:
+            alerts.append(
+                {
+                    "severity": "warning",
+                    "code": "INDEX_DRIFT",
+                    "message": (
+                        f"Corpus drift detected: {unindexed_papers:,} unindexed papers "
+                        f"({coverage_pct:.1f}% abstract coverage)."
+                    ),
+                }
+            )
+
+        cards_ok = True
+        max_temp_c = 0.0
+        total_aer = 0
+        combined_w = 0.0
+        coproc_reachable = True
+        if telemetry is not None:
+            coproc_reachable = bool(telemetry.get("reachable"))
+            combined_w = float(telemetry.get("combined_card_power_w") or 0.0)
+            if not coproc_reachable:
+                cards_ok = False
+                alerts.append(
+                    {
+                        "severity": "critical",
+                        "code": "COPROCESSOR_UNREACHABLE",
+                        "message": f"Grayskull coprocessor unreachable: {telemetry.get('error') or 'timeout'}",
+                    }
+                )
+            else:
+                for card in telemetry.get("cards") or []:
+                    temp = float(card.get("temp_c") or 0.0)
+                    aer = int(card.get("aer_total") or 0)
+                    board = str(card.get("board") or f"dev{card.get('device_id', '?')}")
+                    max_temp_c = max(max_temp_c, temp)
+                    total_aer += aer
+                    if aer > 0:
+                        cards_ok = False
+                        alerts.append(
+                            {
+                                "severity": "critical",
+                                "code": "PCIE_AER_NONZERO",
+                                "message": f"{board} reported {aer} PCIe AER error(s).",
+                            }
+                        )
+                    if temp >= 85.0:
+                        cards_ok = False
+                        alerts.append(
+                            {
+                                "severity": "critical",
+                                "code": "CARD_TEMP_CRITICAL",
+                                "message": f"{board} temperature critical: {temp:.1f}C (>= 85C).",
+                            }
+                        )
+                    elif temp >= 75.0:
+                        alerts.append(
+                            {
+                                "severity": "warning",
+                                "code": "CARD_TEMP_HIGH",
+                                "message": f"{board} temperature elevated: {temp:.1f}C (>= 75C).",
+                            }
+                        )
+
+        overall = "ok"
+        if any(a["severity"] == "critical" for a in alerts):
+            overall = "critical"
+        elif any(a["severity"] == "warning" for a in alerts):
+            overall = "warning"
+
+        return {
+            "overall_status": overall,
+            "alert_count": len(alerts),
+            "alerts": alerts,
+            "drift": {
+                "corpus_papers_total": corpus_papers,
+                "indexed_abstracts": indexed_abstracts,
+                "unindexed_papers": unindexed_papers,
+                "coverage_pct": coverage_pct,
+                "drift_warning": drift_warning,
+            },
+            "hardware": {
+                "coproc_reachable": coproc_reachable,
+                "cards_ok": cards_ok,
+                "max_temp_c": round(max_temp_c, 1),
+                "total_aer_errors": total_aer,
+                "combined_power_w": round(combined_w, 1),
+            },
+        }
 
     # ── Tool 25: reindex_corpus ──────────────────────────────────────────────
 
@@ -1019,6 +1258,7 @@ class _NeuralToolsMixin:
         spaces: list[str] | None = None,
         max_passages_per_paper: int = 5,
         max_equations: int = 60000,
+        incremental: bool = False,
         cancel_running: bool = False,
     ) -> dict[str, Any]:
         if cancel_running:
@@ -1039,6 +1279,322 @@ class _NeuralToolsMixin:
             spaces=spaces,
             max_passages_per_paper=max(1, min(12, int(max_passages_per_paper))),
             max_equations=max(1000, min(150000, int(max_equations))),
+            incremental=bool(incremental),
         )
         res["coprocessor_health"] = health
         return res
+
+    # ── Tool 26: mine_novel_analogies ────────────────────────────────────────
+
+    def mine_novel_analogies(
+        self,
+        *,
+        limit: int = 20,
+        min_score: float = 0.50,
+        domain_filter: str = "",
+        refresh: bool = False,
+        max_per_domain_pair: int = 3,
+    ) -> tuple[dict[str, Any], bool]:
+        """All-pairs Grayskull similarity sweep over domain-debiased NMI FormalMechanisms.
+
+        Discovers highest-scoring cross-discipline mechanism pairs that share strictly
+        disjoint disciplines AND zero existing symbolic relationships in PGIS/Neo4j.
+        """
+        limit = max(1, min(self.config.max_results, int(limit)))
+        if not math.isfinite(min_score):
+            min_score = 0.50
+        min_score = max(-1.0, min(1.0, float(min_score)))
+        dom_f = (domain_filter or "").strip().lower()
+        max_per_pair = max(1, min(10, int(max_per_domain_pair)))
+
+        manifest = self.nmi_store.read_manifest()
+        nmi_updated_at = ((manifest.get("spaces") or {}).get("nmi_analogies") or {}).get("updated_at") or ""
+
+        mine_lock = getattr(self, "_nmi_mine_lock", None)
+        if mine_lock is None:
+            mine_lock = threading.Lock()
+            self._nmi_mine_lock = mine_lock
+
+        with mine_lock:
+            now_mono = time.monotonic()
+            last_refresh = float(getattr(self, "_nmi_last_mine_mono", 0.0))
+            cached_report = self.nmi_store.read_novel_analogies()
+            # Prevent LAN/client refresh storms (10s minimum refresh cooldown when a fresh cache exists)
+            effective_refresh = bool(refresh and (cached_report is None or (now_mono - last_refresh) >= 10.0))
+            if (
+                not effective_refresh
+                and cached_report is not None
+                and cached_report.get("nmi_space_updated_at") == nmi_updated_at
+                and isinstance(cached_report.get("all_bridges"), list)
+            ):
+                bridges = self._filter_mined_bridges(
+                    cached_report["all_bridges"],
+                    min_score=min_score,
+                    domain_filter=dom_f,
+                    max_per_domain_pair=max_per_pair,
+                    limit=limit,
+                )
+                return {
+                    "available": True,
+                    "cached_mining_queue": True,
+                    "refresh_throttled": bool(refresh and not effective_refresh),
+                    "mined_at": cached_report.get("mined_at"),
+                    "computed_on": cached_report.get("computed_on"),
+                    "mechanisms_swept": cached_report.get("mechanisms_swept", 0),
+                    "candidate_pairs_evaluated": cached_report.get("candidate_pairs_evaluated", 0),
+                    "grayskull_device_ms": cached_report.get("grayskull_device_ms", 0.0),
+                    "total_ms": 0.5,
+                    "domain_filter": dom_f or "all",
+                    "count": len(bridges),
+                    "novel_bridges": bridges,
+                }, True
+
+            self._nmi_last_mine_mono = now_mono
+            return self._compute_novel_analogies_unlocked(
+                nmi_updated_at=nmi_updated_at,
+                min_score=min_score,
+                dom_f=dom_f,
+                max_per_pair=max_per_pair,
+                limit=limit,
+            )
+
+    def _compute_novel_analogies_unlocked(
+        self,
+        *,
+        nmi_updated_at: str,
+        min_score: float,
+        dom_f: str,
+        max_per_pair: int,
+        limit: int,
+    ) -> tuple[dict[str, Any], bool]:
+        t0 = time.perf_counter()
+        vecs, meta_rows = self.nmi_store.load_all_vectors_and_rows(
+            "nmi_analogies", only_formal_mechanisms=True
+        )
+        n = int(vecs.shape[0])
+        if n < 2:
+            return {
+                "available": False,
+                "error": "Not enough indexed FormalMechanisms in nmi_analogies space (need >= 2).",
+                "count": 0,
+                "novel_bridges": [],
+            }, False
+
+        # Normalize rows defensively
+        norms = np.linalg.norm(vecs, axis=1, keepdims=True)
+        norms = np.where(norms > 1e-12, norms, 1.0)
+        vecs_u = np.ascontiguousarray(vecs / norms, dtype=np.float32)
+
+        adj, mech_papers = self._load_mech_graph_context()
+        k_neighbors = min(24, n)
+        computed_on = "grayskull_silicon"
+        dev_ms_total = 0.0
+        top_indices_all: list[list[int]] = []
+        top_scores_all: list[list[float]] = []
+
+        # Block size 512 keeps Grayskull /similarity payload small and latency sub-second
+        block_size = 512
+        try:
+            for start in range(0, n, block_size):
+                end = min(n, start + block_size)
+                resp = self.nmi_coprocessor.similarity(
+                    vecs_u[start:end], vecs_u, top_k=k_neighbors, timeout=30.0
+                )
+                dev_ms_total += float(resp.get("device_ms") or resp.get("wall_ms") or 0.0)
+                if isinstance(resp.get("results"), list) and len(resp["results"]) == (end - start):
+                    for row_hits in resp["results"]:
+                        top_indices_all.append([int(item["index"]) for item in row_hits])
+                        top_scores_all.append([float(item["score"]) for item in row_hits])
+                else:
+                    idx_blk = resp.get("indices") or []
+                    scr_blk = resp.get("scores") or []
+                    if len(idx_blk) != (end - start) or len(scr_blk) != (end - start):
+                        raise RuntimeError("Unexpected /similarity response shape")
+                    top_indices_all.extend(idx_blk)
+                    top_scores_all.extend(scr_blk)
+        except Exception as exc:
+            logger.warning("Grayskull /similarity unavailable during mining (%s); using NumPy fallback", exc)
+            computed_on = "cpu_fallback"
+            dev_ms_total = 0.0
+            top_indices_all.clear()
+            top_scores_all.clear()
+            for start in range(0, n, block_size):
+                end = min(n, start + block_size)
+                sim = vecs_u[start:end] @ vecs_u.T
+                for r in range(sim.shape[0]):
+                    row_s = sim[r]
+                    if k_neighbors < n:
+                        part = np.argpartition(row_s, -k_neighbors)[-k_neighbors:]
+                        order = part[np.argsort(row_s[part])[::-1]]
+                    else:
+                        order = np.argsort(row_s)[::-1]
+                    top_indices_all.append([int(j) for j in order])
+                    top_scores_all.append([float(row_s[j]) for j in order])
+
+        # Pre-extract mechanism attributes
+        mids = [r["mechanism_id"] for r in meta_rows]
+        titles_norm = [
+            " ".join(sorted(_token_set(r.get("title") or "")))
+            for r in meta_rows
+        ]
+        title_toks = [_token_set(r.get("title") or "") for r in meta_rows]
+        dom_sets = [
+            _norm_domains((r.get("extra") or {}).get("domains") or r.get("discipline"))
+            for r in meta_rows
+        ]
+        inv_toks = [
+            _token_set(" ".join((r.get("extra") or {}).get("invariants") or []))
+            for r in meta_rows
+        ]
+
+        seen_pairs: set[tuple[str, str]] = set()
+        raw_bridges: list[dict[str, Any]] = []
+        floor_store = 0.35
+
+        for i in range(n):
+            mid_a = mids[i]
+            da = dom_sets[i]
+            if not mid_a or not da:
+                continue
+            nbrs_a = adj.get(mid_a) or set()
+            for j_raw, sc_raw in zip(top_indices_all[i], top_scores_all[i]):
+                j = int(j_raw)
+                sc = float(sc_raw)
+                if j == i or j < 0 or j >= n or sc < floor_store:
+                    continue
+                mid_b = mids[j]
+                db = dom_sets[j]
+                if not mid_b or not db:
+                    continue
+                # Strictly disjoint disciplines!
+                if da & db:
+                    continue
+                # Zero existing symbolic edges!
+                if mid_b in nbrs_a:
+                    continue
+                # Exclude trivial duplicate/acronym-alias entries of the exact same concept
+                ta, tb = title_toks[i], title_toks[j]
+                if titles_norm[i] and titles_norm[i] == titles_norm[j]:
+                    continue
+                if ta and tb:
+                    name_jacc = len(ta & tb) / max(1, len(ta | tb))
+                    if name_jacc >= 0.65:
+                        continue
+                pk = (mid_a, mid_b) if mid_a < mid_b else (mid_b, mid_a)
+                if pk in seen_pairs:
+                    continue
+                seen_pairs.add(pk)
+
+                # Invariant overlap & citation distance novelty bonus
+                ia, ib = inv_toks[i], inv_toks[j]
+                inv_jacc = (len(ia & ib) / max(1, len(ia | ib))) if (ia and ib) else 0.0
+                cit_hops, cit_bonus = self._citation_hop_distance(mid_a, mid_b, adj, mech_papers)
+                if cit_hops == "0":
+                    continue  # skip mechanisms from the same paper
+
+                bridge_score = round(sc + 0.08 * inv_jacc + cit_bonus, 5)
+                ra, rb = meta_rows[i], meta_rows[j]
+                ea, eb = ra.get("extra") or {}, rb.get("extra") or {}
+                pa = (ra.get("discipline") or min(da)).strip().lower()
+                pb = (rb.get("discipline") or min(db)).strip().lower()
+                dom_pair = " <-> ".join(sorted([pa, pb]))
+
+                raw_bridges.append(
+                    {
+                        "bridge_id": f"{pk[0]}::{pk[1]}",
+                        "bridge_score": bridge_score,
+                        "nmi_cosine": round(sc, 5),
+                        "invariant_jaccard": round(inv_jacc, 4),
+                        "citation_hops": cit_hops,
+                        "citation_distance_bonus": round(cit_bonus, 4),
+                        "domain_pair": dom_pair,
+                        "mechanism_a": {
+                            "mechanism_id": mid_a,
+                            "name": ra.get("title") or mid_a,
+                            "discipline": pa,
+                            "domains": sorted(da),
+                            "equations": (ea.get("equations") or [])[:3],
+                            "invariants": (ea.get("invariants") or [])[:4],
+                            "structural_card": ra.get("snippet") or "",
+                        },
+                        "mechanism_b": {
+                            "mechanism_id": mid_b,
+                            "name": rb.get("title") or mid_b,
+                            "discipline": pb,
+                            "domains": sorted(db),
+                            "equations": (eb.get("equations") or [])[:3],
+                            "invariants": (eb.get("invariants") or [])[:4],
+                            "structural_card": rb.get("snippet") or "",
+                        },
+                    }
+                )
+
+        raw_bridges.sort(key=lambda x: x["bridge_score"], reverse=True)
+        persisted_top = raw_bridges[:200]
+        total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+        report_blob = {
+            "mined_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "nmi_space_updated_at": nmi_updated_at,
+            "computed_on": computed_on,
+            "mechanisms_swept": n,
+            "candidate_pairs_evaluated": n * (n - 1) // 2,
+            "grayskull_device_ms": round(dev_ms_total, 2),
+            "mining_wall_ms": total_ms,
+            "total_novel_bridges_found": len(raw_bridges),
+            "all_bridges": persisted_top,
+        }
+        try:
+            self.nmi_store.write_novel_analogies_atomic(report_blob)
+        except Exception as exc:
+            logger.warning("Could not persist novel_analogies.json: %s", exc)
+
+        filtered = self._filter_mined_bridges(
+            persisted_top,
+            min_score=min_score,
+            domain_filter=dom_f,
+            max_per_domain_pair=max_per_pair,
+            limit=limit,
+        )
+        return {
+            "available": True,
+            "cached_mining_queue": False,
+            "mined_at": report_blob["mined_at"],
+            "computed_on": computed_on,
+            "mechanisms_swept": n,
+            "candidate_pairs_evaluated": report_blob["candidate_pairs_evaluated"],
+            "grayskull_device_ms": report_blob["grayskull_device_ms"],
+            "total_ms": total_ms,
+            "domain_filter": dom_f or "all",
+            "count": len(filtered),
+            "novel_bridges": filtered,
+        }, False
+
+    @staticmethod
+    def _filter_mined_bridges(
+        bridges: list[dict[str, Any]],
+        *,
+        min_score: float,
+        domain_filter: str,
+        max_per_domain_pair: int,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        pair_counts: dict[str, int] = {}
+        for b in bridges:
+            if float(b.get("nmi_cosine", 0.0)) < min_score:
+                continue
+            if domain_filter:
+                doms_a = {d.lower() for d in (b.get("mechanism_a") or {}).get("domains") or []}
+                doms_b = {d.lower() for d in (b.get("mechanism_b") or {}).get("domains") or []}
+                dp = str(b.get("domain_pair") or "").lower()
+                if domain_filter not in dp and not any(domain_filter in d for d in (doms_a | doms_b)):
+                    continue
+            dp_key = str(b.get("domain_pair") or "unknown")
+            if pair_counts.get(dp_key, 0) >= max_per_domain_pair:
+                continue
+            pair_counts[dp_key] = pair_counts.get(dp_key, 0) + 1
+            out.append(b)
+            if len(out) >= limit:
+                break
+        return out
