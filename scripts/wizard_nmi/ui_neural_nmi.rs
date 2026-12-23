@@ -240,7 +240,10 @@ pub(crate) fn draw_neural_nmi(f: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(DIM_GREY),
         )));
     } else {
-        for line in nmi.query_result_lines.iter().skip(nmi.result_scroll) {
+        let clamped_scroll = nmi
+            .result_scroll
+            .min(nmi.query_result_lines.len().saturating_sub(1));
+        for line in nmi.query_result_lines.iter().skip(clamped_scroll) {
             let style = if line.starts_with("⚠") || line.starts_with("MCP error") {
                 Style::default().fg(NEON_ORANGE)
             } else if line.contains("★NOVEL") || line.contains("[CROSS-DOMAIN]") || line.contains("✓FORMAL") {

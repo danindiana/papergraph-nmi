@@ -3,10 +3,72 @@
 //! asynchronous corpus reindex control.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::time::Instant;
+use std::{io::Read, path::PathBuf, time::Instant};
 
 use crate::intelligence::load_pgis_token;
+use crate::state::PendingConfirm;
 use crate::App;
+
+const MAX_QUERY_INPUT_CHARS: usize = 512;
+const MAX_TOKEN_FILE_BYTES: u64 = 4096;
+
+/// Strip ANSI CSI/OSC escape sequences and ASCII/Unicode control characters from
+/// untrusted external strings (paper titles, OCR snippets, equations, errors)
+/// before rendering into Ratatui so PDFs cannot corrupt terminal state.
+pub fn sanitize_tui_text(input: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(input.len().min(max_chars));
+    let mut chars = input.chars().peekable();
+    let mut prev_space = false;
+
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            // Skip ANSI CSI (\x1b[...final) or OSC (\x1b]...\x07 or \x1b\\)
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for nc in chars.by_ref() {
+                        if ('@'..='~').contains(&nc) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    let mut prev_esc = false;
+                    for nc in chars.by_ref() {
+                        if nc == '\x07' || (prev_esc && nc == '\\') {
+                            break;
+                        }
+                        prev_esc = nc == '\x1b';
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        let mapped = if c.is_control() || c == '\u{2028}' || c == '\u{2029}' {
+            ' '
+        } else {
+            c
+        };
+        if mapped.is_whitespace() {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(mapped);
+            prev_space = false;
+        }
+        if out.chars().count() >= max_chars {
+            break;
+        }
+    }
+    out.trim_end().to_string()
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct GrayskullCardInfo {
@@ -164,18 +226,33 @@ impl Default for NeuralNmiState {
     }
 }
 
+fn expand_tilde_path(raw: &str) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/") {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(raw)
+}
+
+fn read_bounded_token_file(path: &PathBuf) -> Option<String> {
+    let f = std::fs::File::open(path).ok()?;
+    let mut buf = String::new();
+    f.take(MAX_TOKEN_FILE_BYTES).read_to_string(&mut buf).ok()?;
+    let trimmed = buf.trim().to_string();
+    if trimmed.is_empty() { None } else { Some(trimmed) }
+}
+
 pub fn load_pgis_control_token() -> Option<String> {
     if let Some(tok) = crate::env::read_pgis_env_var("PGIS_CONTROL_TOKEN") {
         if !tok.is_empty() {
             return Some(tok);
         }
     }
-    if let Some(path) = crate::env::read_pgis_env_var("PGIS_CONTROL_TOKEN_FILE") {
-        if let Ok(raw) = std::fs::read_to_string(path) {
-            let trimmed = raw.trim().to_string();
-            if !trimmed.is_empty() {
-                return Some(trimmed);
-            }
+    if let Some(path_str) = crate::env::read_pgis_env_var("PGIS_CONTROL_TOKEN_FILE") {
+        let p = expand_tilde_path(&path_str);
+        if let Some(tok) = read_bounded_token_file(&p) {
+            return Some(tok);
         }
     }
     load_pgis_token()
@@ -183,15 +260,15 @@ pub fn load_pgis_control_token() -> Option<String> {
 
 pub fn apply_neural_status_json(nmi: &mut NeuralNmiState, v: &serde_json::Value) {
     nmi.available = v["available"].as_bool().unwrap_or(false);
-    nmi.model = v["model"].as_str().unwrap_or("bge-small-en-v1.5").to_string();
-    nmi.precision_profile = v["precision_profile"].as_str().unwrap_or("bfp8_hifi2").to_string();
+    nmi.model = sanitize_tui_text(v["model"].as_str().unwrap_or("bge-small-en-v1.5"), 64);
+    nmi.precision_profile = sanitize_tui_text(v["precision_profile"].as_str().unwrap_or("bfp8_hifi2"), 32);
     nmi.embedding_dim = v["embedding_dim"].as_u64().unwrap_or(384);
     nmi.domain_debiasing_ready = v["domain_debiasing_ready"].as_bool().unwrap_or(false);
     nmi.total_vectors = v["total_vectors"].as_u64().unwrap_or(0);
     nmi.total_disk_mb = v["total_disk_mb"].as_f64().unwrap_or(0.0);
     nmi.corpus_papers_total = v["corpus_papers_total"].as_u64().unwrap_or(0);
     nmi.abstract_coverage_pct = v["abstract_coverage_pct"].as_f64().unwrap_or(0.0);
-    nmi.last_indexed_at = v["last_indexed_at"].as_str().unwrap_or("").to_string();
+    nmi.last_indexed_at = sanitize_tui_text(v["last_indexed_at"].as_str().unwrap_or(""), 40);
 
     let lrs = &v["last_run_stats"];
     nmi.last_run_wall_s = lrs["wall_s"].as_f64().unwrap_or(0.0);
@@ -222,19 +299,23 @@ pub fn apply_neural_status_json(nmi: &mut NeuralNmiState, v: &serde_json::Value)
 
     nmi.reindex_active = v["reindex_active"].as_bool().unwrap_or(false);
     let rj = &v["reindex_job"];
-    nmi.reindex_state = rj["state"].as_str().unwrap_or("idle").to_string();
-    nmi.reindex_job_id = rj["job_id"].as_str().unwrap_or("").to_string();
-    nmi.reindex_active_space = rj["active_space"].as_str().unwrap_or("").to_string();
+    nmi.reindex_state = sanitize_tui_text(rj["state"].as_str().unwrap_or("idle"), 32);
+    nmi.reindex_job_id = sanitize_tui_text(rj["job_id"].as_str().unwrap_or(""), 64);
+    nmi.reindex_active_space = sanitize_tui_text(rj["active_space"].as_str().unwrap_or(""), 32);
     nmi.reindex_done = rj["active_done"].as_u64().unwrap_or(0);
     nmi.reindex_total = rj["active_total"].as_u64().unwrap_or(0);
     nmi.reindex_pps = rj["active_passages_per_sec"].as_f64().unwrap_or(0.0);
-    nmi.reindex_error = rj["error"].as_str().filter(|s| !s.is_empty()).map(|s| s.to_string());
+    nmi.reindex_error = rj["error"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|s| sanitize_tui_text(s, 140));
 
     let tel = &v["coprocessor_telemetry"];
     nmi.coproc_reachable = tel["reachable"].as_bool().unwrap_or(false);
     if let Some(u) = tel["url"].as_str() {
-        if !u.is_empty() {
-            nmi.coproc_url = u.to_string();
+        let cu = sanitize_tui_text(u, 96);
+        if !cu.is_empty() {
+            nmi.coproc_url = cu;
         }
     }
     nmi.combined_card_power_w = tel["combined_card_power_w"].as_f64().unwrap_or(0.0);
@@ -247,10 +328,11 @@ pub fn apply_neural_status_json(nmi: &mut NeuralNmiState, v: &serde_json::Value)
         .as_array()
         .map(|arr| {
             arr.iter()
+                .take(8)
                 .map(|c| GrayskullCardInfo {
                     device_id: c["device_id"].as_u64().unwrap_or(0),
-                    board: c["board"].as_str().unwrap_or("Grayskull").to_string(),
-                    grid: c["grid"].as_str().unwrap_or("").to_string(),
+                    board: sanitize_tui_text(c["board"].as_str().unwrap_or("Grayskull"), 32),
+                    grid: sanitize_tui_text(c["grid"].as_str().unwrap_or(""), 32),
                     temp_c: c["temp_c"].as_f64().unwrap_or(0.0),
                     power_w: c["power_w"].as_f64().unwrap_or(0.0),
                     aiclk_mhz: c["aiclk_mhz"].as_f64().unwrap_or(0.0),
@@ -261,7 +343,7 @@ pub fn apply_neural_status_json(nmi: &mut NeuralNmiState, v: &serde_json::Value)
         .unwrap_or_default();
 }
 
-pub fn probe_neural_nmi(nmi: &mut NeuralNmiState) {
+pub fn probe_neural_nmi_with_timeout(nmi: &mut NeuralNmiState, timeout_secs: u64) {
     nmi.last_checked = Some(Instant::now());
     nmi.probe_error = None;
 
@@ -270,16 +352,27 @@ pub fn probe_neural_nmi(nmi: &mut NeuralNmiState) {
         return;
     };
 
-    match crate::env::pgis_get_json("/api/neural/status?include_telemetry=true", Some(&token), 6) {
+    match crate::env::pgis_get_json(
+        "/api/neural/status?include_telemetry=true",
+        Some(&token),
+        timeout_secs,
+    ) {
         Ok(v) => apply_neural_status_json(nmi, &v),
         Err(e) => {
             nmi.coproc_reachable = false;
-            nmi.probe_error = Some(format!("GET /api/neural/status failed: {}", e));
+            nmi.probe_error = Some(format!(
+                "GET /api/neural/status failed: {}",
+                sanitize_tui_text(&e, 140)
+            ));
         }
     }
 }
 
-pub fn trigger_neural_reindex(app: &mut App, spaces: Option<Vec<&str>>, cancel: bool) {
+pub fn probe_neural_nmi(nmi: &mut NeuralNmiState) {
+    probe_neural_nmi_with_timeout(nmi, 5);
+}
+
+pub fn trigger_neural_reindex(app: &mut App, spaces: Option<Vec<String>>, cancel: bool) {
     let Some(token) = load_pgis_control_token() else {
         app.status_msg = "Missing PGIS control/API token for /api/neural/reindex.".into();
         return;
@@ -301,16 +394,16 @@ pub fn trigger_neural_reindex(app: &mut App, spaces: Option<Vec<&str>>, cancel: 
                     "No active NMI reindex job to cancel.".into()
                 };
             } else if v["accepted"].as_bool().unwrap_or(false) {
-                let jid = v["job_id"].as_str().unwrap_or("nmi_reindex");
+                let jid = sanitize_tui_text(v["job_id"].as_str().unwrap_or("nmi_reindex"), 48);
                 app.status_msg = format!("Async Grayskull reindex started ({}).", jid);
             } else {
-                let reason = v["reason"].as_str().unwrap_or("rejected");
+                let reason = sanitize_tui_text(v["reason"].as_str().unwrap_or("rejected"), 80);
                 app.status_msg = format!("Reindex not started: {}", reason);
             }
-            probe_neural_nmi(&mut app.neural_nmi);
+            probe_neural_nmi_with_timeout(&mut app.neural_nmi, 4);
         }
         Err(e) => {
-            app.status_msg = format!("Reindex request failed: {}", e);
+            app.status_msg = format!("Reindex request failed: {}", sanitize_tui_text(&e, 120));
         }
     }
 }
@@ -318,7 +411,7 @@ pub fn trigger_neural_reindex(app: &mut App, spaces: Option<Vec<&str>>, cancel: 
 pub fn format_nmi_tool_response(mode: NmiQueryMode, v: &serde_json::Value) -> (Vec<String>, String) {
     let mut lines: Vec<String> = Vec::new();
     if v["available"].as_bool() == Some(false) {
-        let err = v["error"].as_str().unwrap_or("Unavailable or degraded");
+        let err = sanitize_tui_text(v["error"].as_str().unwrap_or("Unavailable or degraded"), 160);
         lines.push(format!("⚠ Degraded / unavailable: {}", err));
         return (lines, "degraded".into());
     }
@@ -337,47 +430,64 @@ pub fn format_nmi_tool_response(mode: NmiQueryMode, v: &serde_json::Value) -> (V
         NmiQueryMode::NeuralSearch | NmiQueryMode::Equations => {
             if let Some(arr) = v["results"].as_array() {
                 for (i, item) in arr.iter().take(12).enumerate() {
-                    let sp = item["space"].as_str().unwrap_or("");
-                    let title = item["canonical_title"]
-                        .as_str()
-                        .or_else(|| item["title"].as_str())
-                        .unwrap_or("(untitled)");
+                    let sp = sanitize_tui_text(item["space"].as_str().unwrap_or(""), 24);
+                    let title = sanitize_tui_text(
+                        item["canonical_title"]
+                            .as_str()
+                            .or_else(|| item["title"].as_str())
+                            .unwrap_or("(untitled)"),
+                        110,
+                    );
                     let score = item["hybrid_rrf_score"]
                         .as_f64()
                         .or_else(|| item["neural_score"].as_f64())
                         .unwrap_or(0.0);
-                    let snip = item["snippet"].as_str().unwrap_or("");
+                    let snip = sanitize_tui_text(item["snippet"].as_str().unwrap_or(""), 120);
                     lines.push(format!("{:>2}. [{}] {:.4}  {}", i + 1, sp, score, title));
                     if !snip.is_empty() {
-                        let s: String = snip.chars().take(120).collect();
-                        lines.push(format!("      {}", s));
+                        lines.push(format!("      {}", snip));
                     }
                 }
             }
         }
         NmiQueryMode::MechanismSimilarity => {
             if let Some(seed) = v["resolved_seed_mechanism"].as_object() {
-                lines.push(format!(
-                    "Seed: {} ({})",
+                let sname = sanitize_tui_text(
                     seed.get("name").and_then(|x| x.as_str()).unwrap_or(""),
-                    seed.get("mechanism_id").and_then(|x| x.as_str()).unwrap_or("")
-                ));
+                    80,
+                );
+                let sid = sanitize_tui_text(
+                    seed.get("mechanism_id").and_then(|x| x.as_str()).unwrap_or(""),
+                    64,
+                );
+                lines.push(format!("Seed: {} ({})", sname, sid));
             }
             if let Some(arr) = v["analogous_mechanisms"].as_array() {
                 for (i, m) in arr.iter().take(12).enumerate() {
-                    let name = m["name"].as_str().unwrap_or("");
-                    let disc = m["discipline"].as_str().unwrap_or("");
+                    let name = sanitize_tui_text(m["name"].as_str().unwrap_or(""), 80);
+                    let disc = sanitize_tui_text(m["discipline"].as_str().unwrap_or(""), 36);
                     let comb = m["combined_similarity"].as_f64().unwrap_or(0.0);
                     let nmi_s = m["nmi_structural_score"].as_f64().unwrap_or(0.0);
-                    let xdom = if m["cross_domain"].as_bool().unwrap_or(false) { " [CROSS-DOMAIN]" } else { "" };
+                    let xdom = if m["cross_domain"].as_bool().unwrap_or(false) {
+                        " [CROSS-DOMAIN]"
+                    } else {
+                        ""
+                    };
                     lines.push(format!(
                         "{:>2}. {:.4} (nmi={:.3})  {}  [{}]{}",
-                        i + 1, comb, nmi_s, name, disc, xdom
+                        i + 1,
+                        comb,
+                        nmi_s,
+                        name,
+                        disc,
+                        xdom
                     ));
                     if let Some(eqs) = m["equations"].as_array() {
                         if let Some(eq0) = eqs.first().and_then(|x| x.as_str()) {
-                            let eq_s: String = eq0.chars().take(100).collect();
-                            lines.push(format!("      eq: {}", eq_s));
+                            let eq_s = sanitize_tui_text(eq0, 100);
+                            if !eq_s.is_empty() {
+                                lines.push(format!("      eq: {}", eq_s));
+                            }
                         }
                     }
                 }
@@ -385,7 +495,7 @@ pub fn format_nmi_tool_response(mode: NmiQueryMode, v: &serde_json::Value) -> (V
         }
         NmiQueryMode::CrossDomain => {
             let td = v["distinct_target_domains_reached"].as_u64().unwrap_or(0);
-            let debias = if v["domain_debiasing_ready"].as_bool().unwrap_or(true) {
+            let debias = if v["domain_debiasing_active"].as_bool().unwrap_or(true) {
                 "ABTT ON"
             } else {
                 "raw"
@@ -393,10 +503,10 @@ pub fn format_nmi_tool_response(mode: NmiQueryMode, v: &serde_json::Value) -> (V
             lines.push(format!("Target disciplines reached: {} ({})", td, debias));
             if let Some(arr) = v["cross_domain_analogies"].as_array() {
                 for (i, a) in arr.iter().take(12).enumerate() {
-                    let name = a["name"].as_str().unwrap_or("");
-                    let disc = a["primary_discipline"].as_str().unwrap_or("");
+                    let name = sanitize_tui_text(a["name"].as_str().unwrap_or(""), 80);
+                    let disc = sanitize_tui_text(a["primary_discipline"].as_str().unwrap_or(""), 36);
                     let score = a["nmi_analogy_score"].as_f64().unwrap_or(0.0);
-                    let kind = a["node_kind"].as_str().unwrap_or("");
+                    let kind = sanitize_tui_text(a["node_kind"].as_str().unwrap_or(""), 24);
                     let novel = if a["novel_unlinked_analogy"].as_bool().unwrap_or(false) {
                         " ★NOVEL"
                     } else {
@@ -404,12 +514,19 @@ pub fn format_nmi_tool_response(mode: NmiQueryMode, v: &serde_json::Value) -> (V
                     };
                     lines.push(format!(
                         "{:>2}. {:.4}  {}  [{} · {}]{}",
-                        i + 1, score, name, disc, kind, novel
+                        i + 1,
+                        score,
+                        name,
+                        disc,
+                        kind,
+                        novel
                     ));
                     if let Some(eqs) = a["equations"].as_array() {
                         if let Some(eq0) = eqs.first().and_then(|x| x.as_str()) {
-                            let eq_s: String = eq0.chars().take(100).collect();
-                            lines.push(format!("      eq: {}", eq_s));
+                            let eq_s = sanitize_tui_text(eq0, 100);
+                            if !eq_s.is_empty() {
+                                lines.push(format!("      eq: {}", eq_s));
+                            }
                         }
                     }
                 }
@@ -418,17 +535,19 @@ pub fn format_nmi_tool_response(mode: NmiQueryMode, v: &serde_json::Value) -> (V
         NmiQueryMode::Counterevidence => {
             if let Some(arr) = v["counterevidence"].as_array() {
                 for (i, c) in arr.iter().take(12).enumerate() {
-                    let pred = c["predicate"].as_str().unwrap_or("");
-                    let subj = c["subject"].as_str().unwrap_or("");
-                    let outc = c["failure_or_negative_outcome"].as_str().unwrap_or("");
+                    let pred = sanitize_tui_text(c["predicate"].as_str().unwrap_or(""), 36);
+                    let subj = sanitize_tui_text(c["subject"].as_str().unwrap_or(""), 90);
+                    let outc = sanitize_tui_text(
+                        c["failure_or_negative_outcome"].as_str().unwrap_or(""),
+                        120,
+                    );
                     let sc = c["hybrid_rrf_score"]
                         .as_f64()
                         .or_else(|| c["neural_score"].as_f64())
                         .unwrap_or(0.0);
                     lines.push(format!("{:>2}. [{}] {:.4}  {}", i + 1, pred, sc, subj));
                     if !outc.is_empty() {
-                        let s: String = outc.chars().take(120).collect();
-                        lines.push(format!("      -> {}", s));
+                        lines.push(format!("      -> {}", outc));
                     }
                 }
             }
@@ -436,8 +555,8 @@ pub fn format_nmi_tool_response(mode: NmiQueryMode, v: &serde_json::Value) -> (V
         NmiQueryMode::Composition => {
             if let Some(arr) = v["composition_candidates"].as_array() {
                 for (i, c) in arr.iter().take(12).enumerate() {
-                    let dir = c["composition_direction"].as_str().unwrap_or("");
-                    let pipe = c["pipeline_sketch"].as_str().unwrap_or("");
+                    let dir = sanitize_tui_text(c["composition_direction"].as_str().unwrap_or(""), 16);
+                    let pipe = sanitize_tui_text(c["pipeline_sketch"].as_str().unwrap_or(""), 100);
                     let sc = c["composition_score"].as_f64().unwrap_or(0.0);
                     let warn = if c["incompatibility_warning"].as_bool().unwrap_or(false) {
                         " ⚠INCOMPAT"
@@ -459,13 +578,15 @@ pub fn format_nmi_tool_response(mode: NmiQueryMode, v: &serde_json::Value) -> (V
 }
 
 pub fn run_nmi_live_query(app: &mut App) {
-    let q = app.neural_nmi.query_input.trim().to_string();
+    let q = sanitize_tui_text(app.neural_nmi.query_input.trim(), MAX_QUERY_INPUT_CHARS);
     if q.is_empty() {
         app.status_msg = "NMI query is empty.".into();
         return;
     }
+    app.neural_nmi.result_scroll = 0;
     let Some(token) = load_pgis_token() else {
         app.neural_nmi.query_result_lines = vec!["Error: missing PGIS token file.".into()];
+        app.neural_nmi.query_latency_note.clear();
         return;
     };
     let mode = app.neural_nmi.mode;
@@ -506,11 +627,23 @@ pub fn run_nmi_live_query(app: &mut App) {
         "method": "tools/call",
         "params": { "name": tool_name, "arguments": args }
     });
-    match crate::env::pgis_post_json("/mcp", &token, &rpc, 25) {
+    match crate::env::pgis_post_json("/mcp", &token, &rpc, 20) {
         Ok(resp) => {
             if let Some(err) = resp.get("error") {
-                app.neural_nmi.query_result_lines = vec![format!("MCP error: {}", err)];
+                app.neural_nmi.query_result_lines =
+                    vec![format!("MCP error: {}", sanitize_tui_text(&err.to_string(), 160))];
+                app.neural_nmi.query_latency_note.clear();
                 app.status_msg = format!("NMI {} error.", tool_name);
+                return;
+            }
+            if resp["result"]["isError"].as_bool().unwrap_or(false) {
+                let err_txt = resp["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or("Tool error");
+                app.neural_nmi.query_result_lines =
+                    vec![format!("⚠ {}", sanitize_tui_text(err_txt, 160))];
+                app.neural_nmi.query_latency_note = "error".into();
+                app.status_msg = format!("NMI {} returned error.", tool_name);
                 return;
             }
             let text = resp["result"]["content"][0]["text"].as_str().unwrap_or("{}");
@@ -523,13 +656,19 @@ pub fn run_nmi_live_query(app: &mut App) {
                     app.status_msg = format!("NMI query OK: {}", note);
                 }
                 Err(_) => {
-                    app.neural_nmi.query_result_lines = text.lines().map(|l| l.to_string()).collect();
+                    app.neural_nmi.query_result_lines = text
+                        .lines()
+                        .take(40)
+                        .map(|l| sanitize_tui_text(l, 140))
+                        .collect();
                     app.neural_nmi.result_scroll = 0;
                 }
             }
         }
         Err(e) => {
-            app.neural_nmi.query_result_lines = vec![format!("Query failed: {}", e)];
+            app.neural_nmi.query_result_lines =
+                vec![format!("⚠ Query failed: {}", sanitize_tui_text(&e, 160))];
+            app.neural_nmi.query_latency_note.clear();
             app.status_msg = "NMI query failed (is PGIS running?).".into();
         }
     }
@@ -548,7 +687,11 @@ pub fn handle_neural_nmi_query_input(app: &mut App, k: KeyEvent) {
         KeyCode::Backspace => {
             app.neural_nmi.query_input.pop();
         }
-        KeyCode::Char(c) if !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+        KeyCode::Char(c)
+            if !c.is_control()
+                && !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                && app.neural_nmi.query_input.chars().count() < MAX_QUERY_INPUT_CHARS =>
+        {
             app.neural_nmi.query_input.push(c);
         }
         _ => {}
@@ -581,11 +724,17 @@ pub fn handle_neural_nmi_key(app: &mut App, k: KeyEvent) {
         KeyCode::Char('6') => select_mode(app, NmiQueryMode::Equations),
         KeyCode::Char('/') => {
             app.neural_nmi.editing_query = true;
-            app.status_msg = "Type NMI query/mechanism, Enter to run on Grayskull, Esc to cancel.".into();
+            app.status_msg =
+                "Type NMI query/mechanism, Enter to run on Grayskull, Esc to cancel.".into();
         }
         KeyCode::Enter => run_nmi_live_query(app),
-        KeyCode::Char('R') => trigger_neural_reindex(app, None, false),
-        KeyCode::Char('N') => trigger_neural_reindex(app, Some(vec!["nmi_analogies"]), false),
+        KeyCode::Char('R') => {
+            app.pending_confirm = Some(PendingConfirm::NeuralReindex { spaces: None });
+            app.status_msg = "Confirm full 7-space Grayskull reindex? [Y/n]".into();
+        }
+        KeyCode::Char('N') => {
+            trigger_neural_reindex(app, Some(vec!["nmi_analogies".to_string()]), false);
+        }
         KeyCode::Char('X') => trigger_neural_reindex(app, None, true),
         KeyCode::Down | KeyCode::Char('j') => {
             let max_s = app.neural_nmi.query_result_lines.len().saturating_sub(1);
@@ -608,6 +757,44 @@ pub fn handle_neural_nmi_key(app: &mut App, k: KeyEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_sanitize_tui_text_strips_ansi_osc_and_controls() {
+        let evil = "\x1b[31mRED\x1b[0m \x1b]52;c;cHduZWQ=\x07Title\r\n\twith\x00null";
+        let clean = sanitize_tui_text(evil, 200);
+        assert!(!clean.contains('\x1b'));
+        assert!(!clean.contains('\x07'));
+        assert!(!clean.contains('\r'));
+        assert!(!clean.contains('\n'));
+        assert!(!clean.contains('\0'));
+        assert_eq!(clean, "RED Title with null");
+    }
+
+    #[test]
+    fn test_query_input_cap_and_control_rejection() {
+        let mut app = App::new();
+        app.neural_nmi.query_input.clear();
+        // Control char rejected
+        handle_neural_nmi_query_input(&mut app, KeyEvent::from(KeyCode::Char('\x1b')));
+        assert!(app.neural_nmi.query_input.is_empty());
+        // Cap at MAX_QUERY_INPUT_CHARS
+        for _ in 0..(MAX_QUERY_INPUT_CHARS + 50) {
+            handle_neural_nmi_query_input(&mut app, KeyEvent::from(KeyCode::Char('a')));
+        }
+        assert_eq!(app.neural_nmi.query_input.chars().count(), MAX_QUERY_INPUT_CHARS);
+    }
+
+    #[test]
+    fn test_shift_r_requires_confirmation_modal() {
+        let mut app = App::new();
+        app.tab = 12;
+        assert!(app.pending_confirm.is_none());
+        handle_neural_nmi_key(&mut app, KeyEvent::from(KeyCode::Char('R')));
+        assert!(matches!(
+            app.pending_confirm,
+            Some(PendingConfirm::NeuralReindex { spaces: None })
+        ));
+    }
 
     #[test]
     fn test_apply_neural_status_json_parses_cards_and_spaces() {
@@ -660,35 +847,39 @@ mod tests {
     }
 
     #[test]
-    fn test_format_nmi_tool_response_cross_domain() {
+    fn test_format_nmi_tool_response_cross_domain_and_sanitization() {
         let resp = serde_json::json!({
             "available": true,
             "count": 1,
             "distinct_target_domains_reached": 5,
+            "domain_debiasing_active": true,
             "coprocessor_embed_ms": 3.8,
             "total_ms": 20.3,
             "cross_domain_analogies": [{
-                "name": "Variational Autoencoder (VAE)",
+                "name": "\x1b[31mVariational Autoencoder (VAE)\x1b[0m",
                 "primary_discipline": "machine_learning",
                 "node_kind": "FormalMechanism",
                 "nmi_analogy_score": 0.3101,
                 "novel_unlinked_analogy": true,
-                "equations": ["ELBO = E[log p(x|z)] - KL(q||p)"]
+                "equations": ["ELBO = E[log p(x|z)] - KL(q||p)\r\n"]
             }]
         });
         let (lines, note) = format_nmi_tool_response(NmiQueryMode::CrossDomain, &resp);
         assert!(note.contains("cross_domain_search"));
+        assert!(lines.iter().all(|l| !l.contains('\x1b') && !l.contains('\r')));
         assert!(lines.iter().any(|l| l.contains("Variational Autoencoder")));
         assert!(lines.iter().any(|l| l.contains("NOVEL")));
     }
 
     #[test]
-    fn test_draw_neural_nmi_headless_renders_cleanly() {
+    fn test_draw_neural_nmi_headless_matrix_sizes_and_states() {
         use ratatui::{backend::TestBackend, Terminal};
         let mut app = App::new();
         app.tab = 12;
         app.neural_nmi.coproc_reachable = true;
         app.neural_nmi.total_vectors = 439667;
+        app.neural_nmi.result_scroll = 999; // out-of-bounds scroll must clamp safely!
+        app.neural_nmi.query_result_lines = vec!["1. Softmax -> Boltzmann".into()];
         app.neural_nmi.cards.push(GrayskullCardInfo {
             device_id: 0,
             board: "Grayskull e150".into(),
@@ -698,14 +889,23 @@ mod tests {
             aiclk_mhz: 1202.0,
             aer_total: 0,
         });
-        for (w, h) in [(120, 36), (80, 24)] {
+        for (w, h) in [(40, 12), (60, 18), (80, 24), (120, 36), (200, 50)] {
             let backend = TestBackend::new(w, h);
             let mut term = Terminal::new(backend).unwrap();
             term.draw(|f| crate::ui::draw(f, &app)).unwrap();
             let buf = term.backend().buffer();
             let rendered: String = buf.content().iter().map(|c| c.symbol()).collect();
-            assert!(rendered.contains("Neural NMI"));
-            assert!(rendered.contains("Grayskull"));
+            if w >= 80 && h >= 24 {
+                assert!(rendered.contains("Neural NMI"));
+                assert!(rendered.contains("Grayskull"));
+            }
         }
+        // Also verify confirmation modal renders without panic
+        app.pending_confirm = Some(PendingConfirm::NeuralReindex { spaces: None });
+        let backend = TestBackend::new(100, 30);
+        let mut term = Terminal::new(backend).unwrap();
+        term.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        let rendered: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(rendered.contains("Confirm Grayskull Reindex"));
     }
 }
