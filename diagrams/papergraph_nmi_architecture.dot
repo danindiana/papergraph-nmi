@@ -1,0 +1,40 @@
+digraph PaperGraphNMI {
+    graph [rankdir=LR, bgcolor="#0f172a", fontname="Helvetica", fontsize=12, fontcolor="#f8fafc", pad=0.4, nodesep=0.45, ranksep=0.75];
+    node  [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=10, fontcolor="#f8fafc", color="#475569", penwidth=1.4];
+    edge  [fontname="Helvetica", fontsize=9, fontcolor="#cbd5e1", color="#94a3b8", penwidth=1.4];
+
+    subgraph cluster_clients {
+        label="MCP & Agentic Clients (LAN)";
+        style="rounded,dashed"; color="#38bdf8"; fontcolor="#38bdf8";
+        agent [label="Hermes / Antigravity / Claude\nAgentic Discovery Clients\n(25 PGIS MCP Tools)", fillcolor="#1e3a5f"];
+    }
+
+    subgraph cluster_worlock {
+        label="worlock (192.168.1.85) — PGIS Host (Ryzen 9 5950X | RTX 5080 + RTX 3080 100% Free for LLMs)";
+        style="rounded"; color="#a78bfa"; fontcolor="#c4b5fd";
+
+        pgis [label="PGIS MCP + REST Server\npgis.service (:8787)\n18 Symbolic + 7 Neural Tools\nRSS: 501 MiB / 8 GiB", fillcolor="#312e81"];
+        rrf  [label="Hybrid Neural-Symbolic\nRRF Fusion & Epistemic Guard\n(ABTT NMI AUROC = 0.9120)", fillcolor="#3b0764"];
+        nmi  [label="Persistent 7-Space NMI Store\n/mnt/nvme_staging/.../nmi_index/\n439,667 float16 mmap vectors (622 MB)\nabstracts | passages | mechanisms\nequations | graph_relations\ncounterevidence | nmi_analogies", fillcolor="#1e293b"];
+        dbs  [label="Live Corpus & Graph Stores\npapers.db (49,146 papers)\nconsolidation.db (1,520 mechs, 55K CE)\nNeo4j (681K nodes, 13.2M edges)", fillcolor="#1e293b"];
+        gpus [label="NVIDIA RTX 5080 + RTX 3080\nReserved 100% for Ollama LLM\nIngestion & Agentic Reasoning\n(Zero Indexing Contention!)", fillcolor="#14532d", color="#34d399"];
+    }
+
+    subgraph cluster_spinoza {
+        label="spinoza (192.168.1.204) — Dedicated Tenstorrent Grayskull Neural Coprocessor (0.2 ms LAN)";
+        style="rounded"; color="#34d399"; fontcolor="#6ee7b7";
+
+        daemon [label="gs_nmi_coprocessor (C++20)\npapergraph-nmi-coprocessor.service (:8889)\nBearer Auth | Parallel WordPiece\nWork-Stealing Async Queue\n/embed | /similarity | /project | /telemetry", fillcolor="#064e3b"];
+        e150   [label="Grayskull e150 (dev 0)\n12x9 = 108 Tensix Cores | 108 MiB L1\n1202 MHz | 1,713 pass/s (BGE) | 56-67W\n2D Full-Grid L1 SRAM + On-Device Pool", fillcolor="#0f766e"];
+        e75    [label="Grayskull e75 (dev 1)\n11x8 = 88 Tensix Cores | 88 MiB L1\n1000 MHz | 1,214 pass/s (BGE) | 35-42W\n2D Full-Grid L1 SRAM + On-Device Pool", fillcolor="#0f766e"];
+    }
+
+    agent  -> pgis   [label="MCP JSON-RPC\nBearer HTTPS/HTTP"];
+    pgis   -> rrf;
+    rrf    -> nmi    [label="mmap cosine\n(2-5 ms)"];
+    rrf    -> dbs    [label="Cypher / FTS5\n& Provenance"];
+    pgis   -> daemon [label="0.2 ms LAN Bearer HTTP\nQuery: 3.9 ms | Bulk: 2,802 pass/s\n439.7K vecs in 190.5s (4.81 Wh)", color="#34d399", penwidth=2.0];
+    daemon -> e150   [label="~58% chunks\n(B=32 L1)"];
+    daemon -> e75    [label="~42% chunks\n(B=32 L1)"];
+    dbs    -> gpus   [label="Live paper-worker\n(uncontested)", style=dashed, color="#34d399"];
+}

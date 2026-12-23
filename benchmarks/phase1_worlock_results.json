@@ -1,0 +1,178 @@
+{
+  "host": "worlock",
+  "benchmarks": [
+    {
+      "tag": "worlock_cpu",
+      "hardware": "AMD Ryzen 9 5950X 16-Core Processor",
+      "device": "cpu",
+      "dtype": "torch.float32",
+      "model": "all-MiniLM-L6-v2",
+      "batch": 64,
+      "seq_len": 128,
+      "passages_per_sec": 79.968591935701,
+      "p50_ms": 803.2841290005308,
+      "p95_ms": 865.8940932509722,
+      "avg_power_w": 105.0,
+      "mj_per_embedding": 1313.0154909370617,
+      "est_456k_minutes": 95.03731172496828
+    },
+    {
+      "tag": "worlock_cpu",
+      "hardware": "AMD Ryzen 9 5950X 16-Core Processor",
+      "device": "cpu",
+      "dtype": "torch.float32",
+      "model": "bge-small-en-v1.5",
+      "batch": 64,
+      "seq_len": 128,
+      "passages_per_sec": 42.0323434022478,
+      "p50_ms": 1515.325672500694,
+      "p95_ms": 1556.1798967510185,
+      "avg_power_w": 105.0,
+      "mj_per_embedding": 2498.076278906325,
+      "est_456k_minutes": 180.8131401875054
+    },
+    {
+      "tag": "worlock_cpu",
+      "hardware": "AMD Ryzen 9 5950X 16-Core Processor",
+      "device": "cpu",
+      "dtype": "torch.float32",
+      "model": "e5-small-v2",
+      "batch": 64,
+      "seq_len": 128,
+      "passages_per_sec": 39.679437114508794,
+      "p50_ms": 1592.1816189984384,
+      "p95_ms": 1719.7721845013803,
+      "avg_power_w": 105.0,
+      "mj_per_embedding": 2646.20689293011,
+      "est_456k_minutes": 191.53497510732223
+    },
+    {
+      "tag": "cuda:1_bf16",
+      "hardware": "NVIDIA GeForce RTX 3080 (BF16)",
+      "device": "cuda:1",
+      "dtype": "torch.bfloat16",
+      "model": "all-MiniLM-L6-v2",
+      "batch": 64,
+      "seq_len": 128,
+      "passages_per_sec": 4047.3494180452144,
+      "p50_ms": 7.945525501781958,
+      "p95_ms": 9.843450599146308,
+      "avg_power_w": 169.55999999999997,
+      "mj_per_embedding": 41.89408486552019,
+      "est_456k_minutes": 1.8777721454231748
+    },
+    {
+      "tag": "cuda:1_bf16",
+      "hardware": "NVIDIA GeForce RTX 3080 (BF16)",
+      "device": "cuda:1",
+      "dtype": "torch.bfloat16",
+      "model": "bge-small-en-v1.5",
+      "batch": 64,
+      "seq_len": 128,
+      "passages_per_sec": 2783.5301248148385,
+      "p50_ms": 15.261827500580694,
+      "p95_ms": 15.783097150961112,
+      "avg_power_w": 246.86333333333332,
+      "mj_per_embedding": 88.6871426799287,
+      "est_456k_minutes": 2.7303458770741904
+    },
+    {
+      "tag": "cuda:1_bf16",
+      "hardware": "NVIDIA GeForce RTX 3080 (BF16)",
+      "device": "cuda:1",
+      "dtype": "torch.bfloat16",
+      "model": "e5-small-v2",
+      "batch": 64,
+      "seq_len": 128,
+      "passages_per_sec": 2773.606970312842,
+      "p50_ms": 15.330439498939086,
+      "p95_ms": 16.06988519870356,
+      "avg_power_w": 291.08,
+      "mj_per_embedding": 104.94637600624733,
+      "est_456k_minutes": 2.74011425603779
+    },
+    {
+      "tag": "cuda:1_fp16",
+      "hardware": "NVIDIA GeForce RTX 3080 (FP16)",
+      "device": "cuda:1",
+      "dtype": "torch.float16",
+      "model": "all-MiniLM-L6-v2",
+      "batch": 64,
+      "seq_len": 128,
+      "passages_per_sec": 3904.42413044718,
+      "p50_ms": 8.622125000329106,
+      "p95_ms": 9.892635900723688,
+      "avg_power_w": 282.79,
+      "mj_per_embedding": 72.42809452865758,
+      "est_456k_minutes": 1.9465098427023502
+    },
+    {
+      "tag": "cuda:1_fp16",
+      "hardware": "NVIDIA GeForce RTX 3080 (FP16)",
+      "device": "cuda:1",
+      "dtype": "torch.float16",
+      "model": "bge-small-en-v1.5",
+      "batch": 64,
+      "seq_len": 128,
+      "passages_per_sec": 2802.9314107767327,
+      "p50_ms": 15.0131619975582,
+      "p95_ms": 15.895933598585543,
+      "avg_power_w": 260.07166666666666,
+      "mj_per_embedding": 92.7855978447211,
+      "est_456k_minutes": 2.7114470125025036
+    },
+    {
+      "tag": "cuda:1_fp16",
+      "hardware": "NVIDIA GeForce RTX 3080 (FP16)",
+      "device": "cuda:1",
+      "dtype": "torch.float16",
+      "model": "e5-small-v2",
+      "batch": 64,
+      "seq_len": 128,
+      "passages_per_sec": 2813.4669355565356,
+      "p50_ms": 15.245987498929026,
+      "p95_ms": 15.564994551095879,
+      "avg_power_w": 290.14166666666665,
+      "mj_per_embedding": 103.1260268247202,
+      "est_456k_minutes": 2.7012935193768803
+    }
+  ],
+  "skipped": [
+    {
+      "tag": "cuda:0_bf16",
+      "hardware": "NVIDIA GeForce RTX 5080 (BF16)",
+      "model": "all-MiniLM-L6-v2",
+      "reason": "CUDA error: out of memory\nSearch for `cudaErrorMemoryAllocation' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.\nFor more detailed error information, run with CUDA_LOG_FILE=stderr\n"
+    },
+    {
+      "tag": "cuda:0_bf16",
+      "hardware": "NVIDIA GeForce RTX 5080 (BF16)",
+      "model": "bge-small-en-v1.5",
+      "reason": "CUDA error: out of memory\nSearch for `cudaErrorMemoryAllocation' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.\nFor more detailed error information, run with CUDA_LOG_FILE=stderr\n"
+    },
+    {
+      "tag": "cuda:0_bf16",
+      "hardware": "NVIDIA GeForce RTX 5080 (BF16)",
+      "model": "e5-small-v2",
+      "reason": "CUDA error: out of memory\nSearch for `cudaErrorMemoryAllocation' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.\nFor more detailed error information, run with CUDA_LOG_FILE=stderr\n"
+    },
+    {
+      "tag": "cuda:0_fp16",
+      "hardware": "NVIDIA GeForce RTX 5080 (FP16)",
+      "model": "all-MiniLM-L6-v2",
+      "reason": "CUDA error: out of memory\nSearch for `cudaErrorMemoryAllocation' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.\nFor more detailed error information, run with CUDA_LOG_FILE=stderr\n"
+    },
+    {
+      "tag": "cuda:0_fp16",
+      "hardware": "NVIDIA GeForce RTX 5080 (FP16)",
+      "model": "bge-small-en-v1.5",
+      "reason": "CUDA error: out of memory\nSearch for `cudaErrorMemoryAllocation' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.\nFor more detailed error information, run with CUDA_LOG_FILE=stderr\n"
+    },
+    {
+      "tag": "cuda:0_fp16",
+      "hardware": "NVIDIA GeForce RTX 5080 (FP16)",
+      "model": "e5-small-v2",
+      "reason": "CUDA error: out of memory\nSearch for `cudaErrorMemoryAllocation' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.\nFor more detailed error information, run with CUDA_LOG_FILE=stderr\n"
+    }
+  ]
+}

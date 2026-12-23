@@ -1,0 +1,336 @@
+"""Comprehensive unit & integration tests for the 7 Tenstorrent Grayskull NMI MCP tools."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from pgis.config import PGISConfig
+from pgis.mcp_schemas import (
+    ALL_TOOL_NAMES,
+    READONLY_TOOL_NAMES,
+    TOOL_DEFINITIONS,
+)
+from pgis.mcp_server import MCPHandler
+from pgis.nmi_store import ALL_NMI_SPACES, NMIStore
+from pgis.retrieval import RetrievalService
+from pgis.telemetry import TelemetryStore
+
+
+class _FakeCoprocessor:
+    """Deterministic unit-test coprocessor double returning unit-normalized semantic vectors."""
+
+    base_url = "http://mock-grayskull:8889"
+
+    def _vec(self, text: str) -> np.ndarray:
+        rng = np.random.default_rng(abs(hash(text.lower().strip())) % (2**32))
+        v = rng.standard_normal(384).astype(np.float32)
+        # Inject semantic anchor components so related queries align deterministically
+        low = text.lower()
+        if any(k in low for k in ("softmax", "boltzmann", "simplex", "partition", "entropy")):
+            v[:8] += 6.0
+        if any(k in low for k in ("fail", "diverge", "limit", "counterexample", "saddle")):
+            v[8:16] += 6.0
+        if any(k in low for k in ("probability_distribution", "simplex", "kl", "cross-entropy")):
+            v[16:24] += 6.0
+        v /= max(1e-9, float(np.linalg.norm(v)))
+        return v
+
+    def health(self, *, timeout: float = 3.0) -> dict[str, Any]:
+        return {
+            "reachable": True,
+            "status": "ok",
+            "model": "bge-small-en-v1.5",
+            "precision_profile": "bfp8_hifi2",
+            "embedding_dim": 384,
+            "cards": ["Grayskull e150 (dev0)", "Grayskull e75 (dev1)"],
+        }
+
+    def telemetry(self, *, timeout: float = 4.0) -> dict[str, Any]:
+        return {
+            "reachable": True,
+            "status": "ok",
+            "model": "bge-small-en-v1.5",
+            "combined_card_power_w": 92.5,
+            "cards": [
+                {"device_id": 0, "board": "Grayskull e150", "power_w": 56.5, "temp_c": 34.0},
+                {"device_id": 1, "board": "Grayskull e75", "power_w": 36.0, "temp_c": 46.0},
+            ],
+        }
+
+    def embed(self, texts: list[str], *, seq_len: int = 128, prefix: str = "", dtype: str = "f32", timeout: float | None = None):
+        mat = np.stack([self._vec(t) for t in texts], axis=0)
+        if dtype == "f16":
+            mat = mat.astype(np.float16)
+        return mat, {"model": "bge-small-en-v1.5", "precision_profile": "bfp8_hifi2", "wall_ms": 3.5, "e150_chunks": 1, "e75_chunks": 1}
+
+    def embed_query(self, query: str, *, seq_len: int = 128, is_bge_query: bool = True):
+        return self._vec(query), {"model": "bge-small-en-v1.5", "precision_profile": "bfp8_hifi2", "wall_ms": 3.2}
+
+    def project(self, vectors: np.ndarray, proj_matrix: np.ndarray, *, l2_normalize: bool = True, timeout: float | None = None):
+        out = vectors.astype(np.float32) @ proj_matrix.astype(np.float32)
+        if l2_normalize:
+            norms = np.linalg.norm(out, axis=1, keepdims=True)
+            out = out / np.maximum(norms, 1e-9)
+        return out, 0.8
+
+
+def _populate_synthetic_nmi(index_dir: Path, coproc: _FakeCoprocessor) -> NMIStore:
+    store = NMIStore(index_dir)
+    manifest: dict[str, Any] = {
+        "model": "bge-small-en-v1.5",
+        "precision_profile": "bfp8_hifi2",
+        "dim": 384,
+        "spaces": {},
+    }
+
+    # Populate all 7 spaces + aux slabs
+    abs_rows = [
+        ("abs:p1", "p1", "", "research_article", "Softmax & Boltzmann Duality", "Partition-sum normalization links logits to statistical mechanics.", json.dumps({"arxiv_id": "2501.0001"})),
+        ("abs:p2", "p2", "", "research_article", "Saddle Point Divergence", "Gradient descent fails to converge on sharp non-convex saddles.", json.dumps({})),
+    ]
+    abs_v, _ = coproc.embed(["softmax boltzmann partition simplex", "gradient descent fail diverge saddle"], dtype="f16")
+    manifest["spaces"]["abstracts"] = store.write_space_atomic("abstracts", abs_v, abs_rows)
+
+    pas_rows = [
+        ("pas:p1:0", "p1", "", "theory", "Softmax & Boltzmann Duality", "Exponential family simplex mapping preserves translation invariance.", json.dumps({"section": "theory"})),
+    ]
+    pas_v, _ = coproc.embed(["softmax exponential simplex partition"], dtype="f16")
+    manifest["spaces"]["passages"] = store.write_space_atomic("passages", pas_v, pas_rows)
+
+    mech_rows = [
+        ("mech_softmax", "", "mech_softmax", "machine_learning", "Softmax Normalization", "Maps logits onto probability simplex.", json.dumps({"domains": ["machine_learning"], "inputs": ["real_vector z"], "outputs": ["probability_distribution simplex"], "invariants": ["unit sum", "translation invariance"], "equations": ["p_i = exp(z_i/T)/sum_j exp(z_j/T)"]})),
+        ("mech_boltzmann", "", "mech_boltzmann", "statistical_physics", "Boltzmann Equilibrium", "Weights microstates by exp(-E/kT)/Z.", json.dumps({"domains": ["statistical_physics"], "inputs": ["energy_spectrum E"], "outputs": ["probability_distribution simplex"], "invariants": ["unit sum", "energy shift invariance"], "equations": ["P_i = exp(-E_i/kT)/Z"]})),
+        ("mech_kl", "", "mech_kl", "information_theory", "KL Divergence Loss", "Measures divergence between probability distributions on simplex.", json.dumps({"domains": ["information_theory"], "inputs": ["probability_distribution simplex"], "outputs": ["nonnegative_scalar"], "invariants": ["Gibbs inequality"], "equations": ["D_KL(p||q) = sum p_i log(p_i/q_i)"]})),
+    ]
+    mv, _ = coproc.embed([
+        "softmax normalization simplex partition",
+        "boltzmann equilibrium partition entropy simplex",
+        "kl divergence probability_distribution simplex cross-entropy",
+    ], dtype="f16")
+    manifest["spaces"]["mechanisms"] = store.write_space_atomic("mechanisms", mv, mech_rows)
+    manifest["spaces"]["nmi_analogies"] = store.write_space_atomic("nmi_analogies", mv, [
+        (r[0], r[1], r[2], r[3], r[4], r[5], json.dumps({**json.loads(r[6]), "node_kind": "FormalMechanism"}))
+        for r in mech_rows
+    ])
+
+    in_v, _ = coproc.embed(["real vector logits", "energy spectrum", "probability_distribution simplex kl"], dtype="f16")
+    out_v, _ = coproc.embed(["probability_distribution simplex", "probability_distribution simplex", "scalar divergence"], dtype="f16")
+    manifest["spaces"]["mech_inputs"] = store.write_space_atomic("mech_inputs", in_v, mech_rows)
+    manifest["spaces"]["mech_outputs"] = store.write_space_atomic("mech_outputs", out_v, mech_rows)
+
+    eq_v, _ = coproc.embed(["exp(z_i/T)/sum exp(z_j/T) softmax partition"], dtype="f16")
+    manifest["spaces"]["equations"] = store.write_space_atomic("equations", eq_v, [
+        ("eq1", "p1", "mech_softmax", "mathematics", "Softmax Eq", "exp(z_i/T)/SUM_j", json.dumps({"raw_latex": "p_i = \\exp(z_i/T)/Z"})),
+    ])
+
+    gr_v, _ = coproc.embed(["softmax MATHEMATICALLY_EQUIVALENT_TO boltzmann"], dtype="f16")
+    manifest["spaces"]["graph_relations"] = store.write_space_atomic("graph_relations", gr_v, [
+        ("rel1", "p1", "mech_softmax", "MATHEMATICALLY_EQUIVALENT_TO", "Softmax equiv Boltzmann", "z_i = -E_i", json.dumps({"rel_type": "MATHEMATICALLY_EQUIVALENT_TO"})),
+    ])
+
+    ce_v, _ = coproc.embed(["gradient descent fails to converge saddle limit", "counterexample heavy tailed noise diverge"], dtype="f16")
+    manifest["spaces"]["counterevidence"] = store.write_space_atomic("counterevidence", ce_v, [
+        ("ce1", "p2", "", "limitation_or_failure_mode", "Gradient Descent (limitation_or_failure_mode)", "Fails to converge when lr > 2/L.", json.dumps({"predicate": "limitation_or_failure_mode", "subject": "Gradient Descent", "object_outcome": "Fails to converge when lr > 2/L"})),
+        ("ce2", "p2", "", "counterexample_or_impossibility", "SGD (counterexample_or_impossibility)", "Diverges under heavy-tailed noise.", json.dumps({"predicate": "counterexample_or_impossibility", "subject": "SGD", "object_outcome": "Diverges under heavy-tailed noise"})),
+    ])
+
+    store.save_debias_projection(np.eye(384, dtype=np.float32))
+    store.write_manifest(manifest)
+    return store
+
+
+def test_nmi_schema_registration_and_readonly_gating() -> None:
+    expected_new = {
+        "neural_search",
+        "mechanism_similarity",
+        "cross_domain_search",
+        "counterevidence_search",
+        "composition_candidates",
+        "neural_index_status",
+        "reindex_corpus",
+    }
+    assert expected_new.issubset(set(ALL_TOOL_NAMES))
+    assert len(TOOL_DEFINITIONS) == 25
+    assert len(READONLY_TOOL_NAMES) == 23
+    assert "reindex_corpus" not in READONLY_TOOL_NAMES
+    for ro_tool in expected_new - {"reindex_corpus"}:
+        assert ro_tool in READONLY_TOOL_NAMES
+
+
+def test_all_seven_nmi_tools_end_to_end(tmp_path: Path) -> None:
+    # Minimal empty papers.db and consolidation.db
+    pdb = tmp_path / "papers.db"
+    cdb = tmp_path / "consolidation.db"
+    sqlite3.connect(pdb).close()
+    sqlite3.connect(cdb).close()
+
+    idx_dir = tmp_path / "nmi_index"
+    coproc = _FakeCoprocessor()
+    _populate_synthetic_nmi(idx_dir, coproc)
+
+    cfg = PGISConfig(
+        api_token="test_token_123456789012345678901234",
+        db_path=pdb,
+        consolidation_db_path=cdb,
+        nmi_index_dir=idx_dir,
+        nmi_coprocessor_url="http://mock-grayskull:8889",
+    )
+    retrieval = RetrievalService(cfg)
+    retrieval.nmi_coprocessor = coproc  # type: ignore[assignment]
+    retrieval.nmi_indexer.coproc = coproc  # type: ignore[assignment]
+    telemetry = TelemetryStore()
+    handler = MCPHandler(retrieval, telemetry, readonly=False)
+
+    # 1. neural_index_status
+    st = handler.dispatch_tool("neural_index_status", {"include_telemetry": True})
+    assert st["available"] is True
+    assert st["total_vectors"] > 0
+    for sp in ALL_NMI_SPACES:
+        assert st["spaces"][sp]["indexed"] is True
+    assert st["coprocessor_telemetry"]["combined_card_power_w"] == 92.5
+
+    # 2. neural_search
+    ns = handler.dispatch_tool("neural_search", {"query": "softmax boltzmann partition", "space": "all", "limit": 5, "hybrid": False})
+    assert ns["available"] is True
+    assert ns["count"] >= 1
+
+    # 3. mechanism_similarity
+    ms = handler.dispatch_tool("mechanism_similarity", {"mechanism_or_query": "softmax simplex partition", "limit": 5})
+    assert ms["available"] is True
+    assert ms["count"] >= 1
+    assert any(m["mechanism_id"] == "mech_boltzmann" for m in ms["analogous_mechanisms"])
+
+    # 4. cross_domain_search (exclude machine_learning -> must surface statistical_physics!)
+    xd = handler.dispatch_tool("cross_domain_search", {"query_or_mechanism": "softmax simplex partition", "source_domain": "machine_learning", "limit": 5})
+    assert xd["available"] is True
+    assert xd["count"] >= 1
+    assert any(a["primary_discipline"] == "statistical_physics" for a in xd["cross_domain_analogies"])
+    assert all("machine_learning" not in a["novel_target_domains"] for a in xd["cross_domain_analogies"])
+
+    # 5. counterevidence_search
+    ce = handler.dispatch_tool("counterevidence_search", {"claim_or_topic": "gradient descent convergence failure saddle", "limit": 5, "hybrid": False})
+    assert ce["available"] is True
+    assert ce["count"] >= 1
+    assert ce["counterevidence"][0]["predicate"] in ("limitation_or_failure_mode", "counterexample_or_impossibility")
+
+    # 6. composition_candidates
+    cc = handler.dispatch_tool("composition_candidates", {"mechanism_or_goal": "probability_distribution simplex", "direction": "downstream", "limit": 5})
+    assert cc["available"] is True
+    assert cc["count"] >= 1
+
+    # 7. reindex_corpus readonly enforcement
+    ro_handler = MCPHandler(retrieval, telemetry, readonly=True)
+    with pytest.raises(PermissionError):
+        ro_handler.dispatch_tool("reindex_corpus", {})
+
+    # 8. JSON-RPC tools/list exposes all 25 tools
+    rpc_list, _ = handler.handle_jsonrpc(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        session_id=None,
+        client_ip="127.0.0.1",
+    )
+    assert len(rpc_list["result"]["tools"]) == 25
+    ro_list, _ = ro_handler.handle_jsonrpc(
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        session_id=None,
+        client_ip="127.0.0.1",
+    )
+    assert len(ro_list["result"]["tools"]) == 23
+
+    retrieval.shutdown()
+
+
+def test_nmi_adversarial_edge_cases_and_degradation(tmp_path: Path) -> None:
+    """Adversarial tests: NaN query, truncated mmap, offline coprocessor, stale job, parsed-list cards."""
+    from pgis.nmi_indexer import (
+        _build_domain_stripped_mechanism_card,
+        _compute_orthogonal_domain_debias_matrix,
+    )
+
+    # 1. Parsed lists vs *_json in _build_domain_stripped_mechanism_card
+    card_parsed = _build_domain_stripped_mechanism_card(
+        {
+            "name": "Softmax Normalization",
+            "description": "Maps logits onto simplex in machine learning",
+            "input_types": ["real_vector z"],
+            "output_types": ["probability_distribution p"],
+            "equations": ["p_i = exp(z_i/T)/sum_j exp(z_j/T)"],
+            "invariants": ["unit sum"],
+        }
+    )
+    assert "real_vector z" in card_parsed
+    assert "unit sum" in card_parsed
+    assert "machine learning" not in card_parsed.lower()
+
+    # 2. Empty/tiny matrix in _compute_orthogonal_domain_debias_matrix
+    mu, P = _compute_orthogonal_domain_debias_matrix(np.zeros((0, 384), dtype=np.float32), [])
+    assert mu.shape == (384,) and P.shape == (384, 384)
+
+    # 3. NaN query vector & truncated mmap slab in NMIStore
+    idx_dir = tmp_path / "nmi_idx"
+    coproc = _FakeCoprocessor()
+    store = _populate_synthetic_nmi(idx_dir, coproc)
+    nan_q = np.full(384, np.nan, dtype=np.float32)
+    assert store.search_space("abstracts", nan_q, limit=5) == []
+    # Path traversal space rejected
+    assert store.get_space("../../etc/passwd") is None
+    assert store.search_space("../../etc/passwd", np.ones(384, dtype=np.float32)) == []
+
+    # Truncate abstracts vector slab to 1 row (< manifest count=2) -> must clamp safely without raising
+    vp = store.vec_path("abstracts")
+    vp.write_bytes(vp.read_bytes()[: 384 * 2])
+    store._handles.clear()
+    h = store.get_space("abstracts")
+    assert h is not None and h.count == 1
+    assert len(store.search_space("abstracts", np.ones(384, dtype=np.float32), limit=5)) == 1
+
+    # 4. Offline coprocessor graceful degradation + stale running job recovery
+    pdb = tmp_path / "papers.db"
+    cdb = tmp_path / "consolidation.db"
+    sqlite3.connect(pdb).close()
+    sqlite3.connect(cdb).close()
+
+    class _DeadCoproc:
+        base_url = "http://127.0.0.1:1"
+        def health(self, *, timeout: float = 3.0):
+            return {"reachable": False, "status": "unreachable", "error": "connection refused"}
+        def telemetry(self, *, timeout: float = 4.0):
+            return {"reachable": False, "status": "unreachable", "error": "connection refused"}
+        def embed_query(self, *a, **kw):
+            raise RuntimeError("connection refused")
+
+    store.write_job_status({"job_id": "stale_1", "state": "running"})
+    cfg = PGISConfig(
+        api_token="test_token_123456789012345678901234",
+        db_path=pdb,
+        consolidation_db_path=cdb,
+        nmi_index_dir=idx_dir,
+        nmi_coprocessor_url="http://127.0.0.1:1",
+    )
+    ret = RetrievalService(cfg)
+    ret.nmi_coprocessor = _DeadCoproc()  # type: ignore[assignment]
+    ret.nmi_indexer.coproc = _DeadCoproc()  # type: ignore[assignment]
+    handler = MCPHandler(ret, TelemetryStore(), readonly=False)
+
+    st = handler.dispatch_tool("neural_index_status", {"include_telemetry": True})
+    assert st["reindex_job"]["state"] == "interrupted"
+    assert st["reindex_job"]["stale_job_recovered"] is True
+    assert st["coprocessor_telemetry"]["reachable"] is False
+
+    for tool, args in [
+        ("neural_search", {"query": "softmax", "space": "abstracts"}),
+        ("mechanism_similarity", {"mechanism_or_query": "unindexed_query_xyz"}),
+        ("cross_domain_search", {"query_or_mechanism": "unindexed_query_xyz"}),
+        ("counterevidence_search", {"claim_or_topic": "gradient descent"}),
+        ("composition_candidates", {"mechanism_or_goal": "unindexed_query_xyz"}),
+    ]:
+        res = handler.dispatch_tool(tool, args)
+        assert res["available"] is False and res["degraded"] is True
+
+    ret.shutdown()

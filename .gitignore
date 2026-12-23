@@ -1,0 +1,15 @@
+# Compiled binaries & build outputs
+bin/
+*.o
+*.so
+
+# Downloaded HuggingFace model weights (re-fetch with scripts/download_models.py)
+models/*/model.safetensors
+models/*/pytorch_model.bin
+models/*/*.bin
+
+# Runtime logs & caches
+*.log
+__pycache__/
+*.pyc
+.pytest_cache/

@@ -1,0 +1,51 @@
+{
+  "host": "spinoza",
+  "benchmarks": [
+    {
+      "tag": "spinoza_cpu",
+      "hardware": "AMD Ryzen 7 7700 8-Core Processor",
+      "device": "cpu",
+      "dtype": "torch.float32",
+      "model": "all-MiniLM-L6-v2",
+      "batch": 64,
+      "seq_len": 128,
+      "passages_per_sec": 97.89121570473846,
+      "p50_ms": 653.6268405000101,
+      "p95_ms": 667.045542750003,
+      "avg_power_w": 65.0,
+      "mj_per_embedding": 664.0023778645713,
+      "est_456k_minutes": 77.63720110416526
+    },
+    {
+      "tag": "spinoza_cpu",
+      "hardware": "AMD Ryzen 7 7700 8-Core Processor",
+      "device": "cpu",
+      "dtype": "torch.float32",
+      "model": "bge-small-en-v1.5",
+      "batch": 64,
+      "seq_len": 128,
+      "passages_per_sec": 49.74880047327952,
+      "p50_ms": 1285.4555339999933,
+      "p95_ms": 1303.4046835000197,
+      "avg_power_w": 65.0,
+      "mj_per_embedding": 1306.5641660025958,
+      "est_456k_minutes": 152.76750248645735
+    },
+    {
+      "tag": "spinoza_cpu",
+      "hardware": "AMD Ryzen 7 7700 8-Core Processor",
+      "device": "cpu",
+      "dtype": "torch.float32",
+      "model": "e5-small-v2",
+      "batch": 64,
+      "seq_len": 128,
+      "passages_per_sec": 49.66068858608627,
+      "p50_ms": 1287.0416049999562,
+      "p95_ms": 1304.302211249933,
+      "avg_power_w": 65.0,
+      "mj_per_embedding": 1308.8823745833324,
+      "est_456k_minutes": 153.0385545666666
+    }
+  ],
+  "skipped": []
+}
