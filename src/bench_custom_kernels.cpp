@@ -510,6 +510,115 @@ int main() {
                           << std::setprecision(0) << merge_us << " us) | BIT-EXACT="
                           << exact_matches << "/" << ref_topk.size() << " (100%)\n";
             }
+
+            // 6F. Live Silicon Kernel #5: Single-Pass Fused L1 4-Hop Citation-Graph PPR Diffusion + L2-Norm!
+            //     256 paper clusters (8,192 papers x 384-dim) diffused 4 citation hops + unit-normalized!
+            {
+                const uint32_t C_cnt = 256u; // 8,192 papers across 256 32-paper citation clusters!
+                const uint32_t Kt    = D / 32u; // 12
+                const uint32_t HOPS  = 4u;
+                const float ALPHA    = 0.20f;
+
+                std::mt19937 rng_g(5150u);
+                std::normal_distribution<float> ndg(0.0f, 1.0f);
+                std::vector<float> A_h(static_cast<size_t>(C_cnt) * 1024u, 0.0f);
+                std::vector<float> H0_h(static_cast<size_t>(C_cnt) * 32u * D);
+                for (float& v : H0_h) v = ndg(rng_g);
+                // Sparse row-stochastic citation graph per 32-paper cluster (self + 4 random citations)
+                for (uint32_t c = 0; c < C_cnt; ++c) {
+                    float* A = A_h.data() + static_cast<size_t>(c) * 1024u;
+                    for (uint32_t r = 0; r < 32u; ++r) {
+                        A[r * 32u + r] += 0.40f;
+                        for (int e = 0; e < 4; ++e) {
+                            uint32_t dst = (r + 1u + (rng_g() % 31u)) & 31u;
+                            A[r * 32u + dst] += 0.15f;
+                        }
+                    }
+                }
+
+                auto t_cpu0 = Clock::now();
+                auto ref_h = pgnmi::kernels::graph_ppr_diffuse_cpu_ref(A_h.data(), H0_h.data(), C_cnt, D, HOPS, ALPHA, 1e-10f);
+                double cpu_ms = ms_since(t_cpu0);
+
+                Tensor dA   = to_tile(dev, A_h, C_cnt * 32u, 32u);
+                Tensor dH0  = to_tile(dev, H0_h, C_cnt * 32u, D);
+                Tensor dOut = to_tile(dev, std::vector<float>(static_cast<size_t>(C_cnt) * 32u * D, 0.0f), C_cnt * 32u, D);
+
+                // Unfused TTNN batched baseline: [C_cnt, 1, 32, 32] @ [C_cnt, 1, 32, 384] x 4 hops in DRAM!
+                auto to_batched = [&](const std::vector<float>& vals, uint32_t R, uint32_t C) {
+                    std::vector<bfloat16> bv(vals.size());
+                    for (size_t i = 0; i < vals.size(); ++i) bv[i] = bfloat16(vals[i]);
+                    Tensor t = Tensor::from_vector(
+                        bv, TensorSpec(ttnn::SimpleShape({C_cnt, 1u, R, C}),
+                                       TensorLayout(DataType::BFLOAT16, PageConfig(Layout::TILE), ttnn::DRAM_MEMORY_CONFIG)));
+                    return t.to(dev, dram_cfg);
+                };
+                Tensor bA  = to_batched(A_h, 32u, 32u);
+                Tensor bH0 = to_batched(H0_h, 32u, D);
+                auto run_unfused = [&]() {
+                    Tensor cur = bH0;
+                    for (uint32_t h = 0; h < HOPS; ++h) {
+                        Tensor ah = ttnn::matmul(bA, cur);
+                        Tensor s1 = ttnn::multiply(ah, 1.0f - ALPHA, std::nullopt, dram_cfg); ah.deallocate(true);
+                        Tensor s2 = ttnn::multiply(bH0, ALPHA, std::nullopt, dram_cfg);
+                        Tensor nx = ttnn::add(s1, s2, DataType::BFLOAT16, dram_cfg); s1.deallocate(true); s2.deallocate(true);
+                        if (h > 0) cur.deallocate(true);
+                        cur = std::move(nx);
+                    }
+                    cur.deallocate(true);
+                };
+                auto& cq = dev->command_queue();
+                run_unfused(); Finish(cq);
+                const int iters_u = 10;
+                auto tu0 = Clock::now();
+                for (int it = 0; it < iters_u; ++it) run_unfused();
+                Finish(cq);
+                double unfused_us = (ms_since(tu0) * 1000.0) / iters_u;
+                bA.deallocate(true); bH0.deallocate(true);
+
+                auto prog = pgnmi::kernels::build_graph_ppr_diffuse_program(
+                    dev, dA.buffer(), dH0.buffer(), dOut.buffer(), C_cnt, Kt, HOPS, ALPHA, 1e-10f, kroot);
+                EnqueueProgram(cq, prog, false);
+                Finish(cq);
+
+                const int iters = 20;
+                auto t0 = Clock::now();
+                for (int it = 0; it < iters; ++it) EnqueueProgram(cq, prog, false);
+                Finish(cq);
+                double fused_us = (ms_since(t0) * 1000.0) / iters;
+
+                auto got = dOut.cpu(true).to_vector<float>();
+                double min_c = 1.0, mean_c = 0.0, max_ne = 0.0;
+                const uint32_t total_papers = C_cnt * 32u;
+                for (uint32_t r = 0; r < total_papers; ++r) {
+                    double c = cosine_f32(ref_h.data() + static_cast<size_t>(r) * D,
+                                          got.data() + static_cast<size_t>(r) * D, D);
+                    min_c = std::min(min_c, c);
+                    mean_c += c;
+                    double n2 = 0.0;
+                    for (uint32_t j = 0; j < D; ++j) {
+                        double v = got[static_cast<size_t>(r) * D + j];
+                        n2 += v * v;
+                    }
+                    max_ne = std::max(max_ne, std::abs(std::sqrt(n2) - 1.0));
+                }
+                mean_c /= total_papers;
+                dA.deallocate(true); dH0.deallocate(true); dOut.deallocate(true);
+
+                if (min_c < 0.9980 || max_ne > 0.03) {
+                    std::cerr << "[FAIL] Live Silicon Graph PPR+L2Norm on " << cname
+                              << ": min_cos=" << min_c << " max_norm_err=" << max_ne << "\n";
+                    detail::CloseDevices(devs);
+                    ::flock(lock_fd, LOCK_UN); ::close(lock_fd);
+                    return 1;
+                }
+                std::cout << "[PASS-SILICON] Graph-PPR-4Hop+L2Norm [" << cname << "] (256x32=8192 papers x 384d): "
+                          << std::setprecision(1) << fused_us << " us vs unfused " << unfused_us << " us ("
+                          << std::setprecision(2) << (unfused_us / fused_us) << "x, "
+                          << std::setprecision(1) << (cpu_ms * 1000.0 / fused_us) << "x vs CPU) | "
+                          << "mean_cos=" << std::setprecision(5) << mean_c
+                          << " min_cos=" << min_c << " max_norm_err=" << max_ne << "\n";
+            }
         }
 
         // 6E. Simultaneous Dual-Grayskull 392-RV32I RaBitQ Sharded Search (262,144 papers x 32 queries!)

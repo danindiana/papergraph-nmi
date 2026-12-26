@@ -221,6 +221,45 @@ int main() {
         std::cout << "[PASS] 5. Kernel #4 1-Bit RaBitQ Hamming Top-K (32x compression, NaN-safe, bit-exact merge)\n";
     }
 
+    // 6. Kernel #5: 4-Hop Citation-Graph PPR Diffusion + L2-Norm (identity invariance, unit norms & NaN safety)
+    {
+        const uint32_t C = 2u, D = 384u;
+        std::vector<float> A(C * 1024u, 0.0f);
+        // Cluster 0: Identity citation graph -> PPR must preserve exact direction & unit norm!
+        for (uint32_t i = 0; i < 32u; ++i) A[i * 32u + i] = 1.0f;
+        // Cluster 1: Ring citation graph (0.5 self + 0.25 left + 0.25 right)
+        for (uint32_t i = 0; i < 32u; ++i) {
+            A[1024u + i * 32u + i] = 0.50f;
+            A[1024u + i * 32u + ((i + 1u) % 32u)] = 0.25f;
+            A[1024u + i * 32u + ((i + 31u) % 32u)] = 0.25f;
+        }
+        std::mt19937 rng(4242u);
+        std::normal_distribution<float> nd(0.0f, 1.0f);
+        std::vector<float> H0(C * 32u * D);
+        for (float& v : H0) v = nd(rng);
+        H0[1024u] = std::numeric_limits<float>::quiet_NaN(); // adversarial NaN injection
+
+        auto out = pgnmi::kernels::graph_ppr_diffuse_cpu_ref(A.data(), H0.data(), C, D, 4u, 0.20f, 1e-10f);
+        double min_id_cos = 1.0, max_norm_err = 0.0;
+        for (uint32_t r = 0; r < 32u; ++r) {
+            if (r == 2u) continue; // skip row 2 where we injected NaN at index 1024
+            min_id_cos = std::min(min_id_cos, cos_sim(H0.data() + r * D, out.data() + r * D, D));
+        }
+        for (uint32_t r = 0; r < C * 32u; ++r) {
+            double sq = 0.0;
+            for (uint32_t d = 0; d < D; ++d) {
+                float v = out[r * D + d];
+                CHECK(std::isfinite(v), "Graph PPR output must be finite even with NaN input");
+                sq += static_cast<double>(v) * v;
+            }
+            max_norm_err = std::max(max_norm_err, std::abs(std::sqrt(sq) - 1.0));
+        }
+        CHECK(min_id_cos > 0.999999, "Identity citation graph PPR must preserve exact embedding direction");
+        CHECK(max_norm_err < 1e-5, "Graph PPR output must be unit L2-normalized");
+        std::cout << "[PASS] 6. Kernel #5 4-Hop Citation-Graph PPR Diffusion + L2-Norm (identity cos="
+                  << min_id_cos << ", unit-norm, NaN-safe)\n";
+    }
+
     if (g_fails > 0) {
         std::cerr << "ADVERSARIAL SUITE FAILED with " << g_fails << " failures!\n";
         return 1;

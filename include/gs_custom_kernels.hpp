@@ -750,4 +750,156 @@ inline RaBitQProgramHandle build_rabitq_hamming_program(
 }
 #endif
 
+// ============================================================================
+// Kernel #5: Single-Pass Fused L1 4-Hop Citation-Graph PPR Diffusion + L2-Norm
+//   H^{(k+1)} = (1 - alpha) * A @ H^{(k)} + alpha * H^{(0)},  H_out = L2Norm(H^{(K)})
+//   Fuses 48 FPU MatMuls + 170+ FPU/SFPU ops per 32-paper cluster in L1 SRAM!
+// ============================================================================
+inline std::vector<float> graph_ppr_diffuse_cpu_ref(
+    const float* A_clusters,  // [num_clusters, 32, 32]
+    const float* H0_clusters, // [num_clusters, 32, D]
+    uint32_t num_clusters,
+    uint32_t D,
+    uint32_t num_hops = 4u,
+    float alpha = 0.20f,
+    float eps = 1e-10f)
+{
+    const size_t total = static_cast<size_t>(num_clusters) * 32u * D;
+    std::vector<float> out(total, 0.0f);
+    if (num_clusters == 0u || D == 0u) return out;
+    if (!std::isfinite(alpha) || alpha <= 0.0f || alpha >= 1.0f) alpha = 0.20f;
+    std::vector<double> h_cur(static_cast<size_t>(32u) * D), h_nxt(static_cast<size_t>(32u) * D);
+    for (uint32_t c = 0u; c < num_clusters; ++c) {
+        const float* A  = A_clusters  + static_cast<size_t>(c) * 1024u;
+        const float* H0 = H0_clusters + static_cast<size_t>(c) * 32u * D;
+        for (size_t i = 0; i < static_cast<size_t>(32u) * D; ++i) {
+            h_cur[i] = std::isfinite(H0[i]) ? static_cast<double>(H0[i]) : 0.0;
+        }
+        for (uint32_t hop = 0u; hop < num_hops; ++hop) {
+            for (uint32_t r = 0u; r < 32u; ++r) {
+                for (uint32_t d = 0u; d < D; ++d) {
+                    double acc = 0.0;
+                    for (uint32_t k = 0u; k < 32u; ++k) {
+                        double av = std::isfinite(A[r * 32u + k]) ? static_cast<double>(A[r * 32u + k]) : 0.0;
+                        acc += av * h_cur[static_cast<size_t>(k) * D + d];
+                    }
+                    double h0v = std::isfinite(H0[static_cast<size_t>(r) * D + d])
+                                 ? static_cast<double>(H0[static_cast<size_t>(r) * D + d]) : 0.0;
+                    h_nxt[static_cast<size_t>(r) * D + d] = (1.0 - alpha) * acc + alpha * h0v;
+                }
+            }
+            h_cur.swap(h_nxt);
+        }
+        float* dst = out.data() + static_cast<size_t>(c) * 32u * D;
+        for (uint32_t r = 0u; r < 32u; ++r) {
+            double sq = 0.0;
+            for (uint32_t d = 0u; d < D; ++d) {
+                double v = h_cur[static_cast<size_t>(r) * D + d];
+                sq += v * v;
+            }
+            double inv = 1.0 / std::sqrt(sq + static_cast<double>(eps));
+            for (uint32_t d = 0u; d < D; ++d) {
+                dst[static_cast<size_t>(r) * D + d] =
+                    static_cast<float>(h_cur[static_cast<size_t>(r) * D + d] * inv);
+            }
+        }
+    }
+    return out;
+}
+
+#if defined(PGNMI_WITH_TT_METAL) && PGNMI_WITH_TT_METAL
+inline tt::tt_metal::Program build_graph_ppr_diffuse_program(
+    tt::tt_metal::IDevice* dev,
+    const tt::tt_metal::Buffer* a_buf,
+    const tt::tt_metal::Buffer* h0_buf,
+    const tt::tt_metal::Buffer* out_buf,
+    uint32_t num_clusters,
+    uint32_t Kt,
+    uint32_t num_hops = 4u,
+    float alpha = 0.20f,
+    float eps = 1e-10f,
+    const std::string& kernel_root = "kernels")
+{
+    using namespace tt;
+    using namespace tt::tt_metal;
+
+    Program program = CreateProgram();
+    const auto grid = dev->compute_with_storage_grid_size();
+    const auto parts = partition_rows_across_grid(num_clusters, grid.x, grid.y);
+
+    std::vector<CoreRange> active_ranges;
+    active_ranges.reserve(parts.size());
+    for (const auto& pt : parts) {
+        active_ranges.emplace_back(CoreCoord{pt.core_x, pt.core_y}, CoreCoord{pt.core_x, pt.core_y});
+    }
+    CoreRangeSet cores(active_ranges);
+
+    constexpr uint32_t tile_bytes = sizeof(bfloat16) * constants::TILE_HEIGHT * constants::TILE_WIDTH;
+    auto add_cb = [&](CBIndex idx, uint32_t num_tiles) {
+        CircularBufferConfig cfg(num_tiles * tile_bytes, {{idx, DataFormat::Float16_b}});
+        cfg.set_page_size(idx, tile_bytes);
+        CreateCircularBuffer(program, cores, cfg);
+    };
+
+    // 8 contiguous CBs (CB0..CB7): ~120 KB/core for Kt=12 (D=384)
+    add_cb(CBIndex::c_0, 2u);      // Cluster adjacency A
+    add_cb(CBIndex::c_1, 2u * Kt); // Initial embeddings H0
+    add_cb(CBIndex::c_2, 1u);      // Persistent 1.0f scaler
+    add_cb(CBIndex::c_3, Kt);      // Ping H_a
+    add_cb(CBIndex::c_4, Kt);      // Pong H_b
+    add_cb(CBIndex::c_5, Kt);      // H_final^2
+    add_cb(CBIndex::c_6, 2u);      // inv_norm
+    add_cb(CBIndex::c_7, 8u);      // Output stream (2 x BLOCK=4)
+
+    float ratio = (1.0f - alpha) / alpha;
+    uint32_t alpha_bits = 0, ratio_bits = 0, eps_bits = 0;
+    std::memcpy(&alpha_bits, &alpha, sizeof(alpha_bits));
+    std::memcpy(&ratio_bits, &ratio, sizeof(ratio_bits));
+    std::memcpy(&eps_bits,   &eps,   sizeof(eps_bits));
+
+    KernelHandle reader_id = CreateKernel(
+        program,
+        kernel_root + "/dataflow/reader_graph_ppr_diffuse.cpp",
+        cores,
+        DataMovementConfig{
+            .processor = DataMovementProcessor::RISCV_1,
+            .noc       = NOC::RISCV_1_default,
+        });
+
+    KernelHandle writer_id = CreateKernel(
+        program,
+        kernel_root + "/dataflow/writer_abtt_l2norm.cpp",
+        cores,
+        DataMovementConfig{
+            .processor    = DataMovementProcessor::RISCV_0,
+            .noc          = NOC::RISCV_0_default,
+            .compile_args = {uint32_t(CBIndex::c_7), 4u},
+        });
+
+    KernelHandle compute_id = CreateKernel(
+        program,
+        kernel_root + "/compute/graph_ppr_diffuse_compute.cpp",
+        cores,
+        ComputeConfig{
+            .math_fidelity    = MathFidelity::HiFi4,
+            .fp32_dest_acc_en = false,
+            .math_approx_mode = false,
+        });
+
+    for (const auto& pt : parts) {
+        CoreCoord c{pt.core_x, pt.core_y};
+        SetRuntimeArgs(program, reader_id, c, {
+            a_buf->address(), h0_buf->address(), pt.start_mt, pt.num_mt, Kt
+        });
+        SetRuntimeArgs(program, compute_id, c, {
+            pt.num_mt, Kt, num_hops, alpha_bits, ratio_bits, eps_bits
+        });
+        SetRuntimeArgs(program, writer_id, c, {
+            out_buf->address(), pt.start_mt, pt.num_mt, Kt, 0u, Kt
+        });
+    }
+    return program;
+}
+#endif
+
 } // namespace pgnmi::kernels
