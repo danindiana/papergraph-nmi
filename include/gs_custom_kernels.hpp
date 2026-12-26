@@ -19,6 +19,51 @@
 #include <string>
 #include <vector>
 
+// Tile-exact Grayskull BF16 reference mirroring kernels/compute/fused_mean_pool_l2norm_compute.cpp
+inline std::vector<float> fused_mean_pool_l2norm_tile_ref(
+    const float* H_seq,
+    const uint8_t* mask,
+    uint32_t B,
+    uint32_t S,
+    uint32_t H,
+    bool cls_pooling = false,
+    float eps = 1e-10f)
+{
+    std::vector<float> out(static_cast<size_t>(B) * H, 0.0f);
+    std::vector<float> pooled(H, 0.0f);
+    for (uint32_t b = 0; b < B; ++b) {
+        uint32_t valid = 0;
+        for (uint32_t s = 0; s < S; ++s) {
+            if (mask[static_cast<size_t>(b) * S + s]) ++valid;
+        }
+        if (valid == 0) valid = 1;
+        const float inv_v = pgnmi::simd::quantize_bf16_rtn(1.0f / static_cast<float>(valid));
+        float sq_sum = 0.0f;
+        for (uint32_t h = 0; h < H; ++h) {
+            float acc = 0.0f;
+            if (cls_pooling) {
+                acc = pgnmi::simd::quantize_bf16_rtn(H_seq[(static_cast<size_t>(b) * S) * H + h]);
+            } else {
+                for (uint32_t s = 0; s < S; ++s) {
+                    if (mask[static_cast<size_t>(b) * S + s]) {
+                        const float hv = pgnmi::simd::quantize_bf16_rtn(
+                            H_seq[(static_cast<size_t>(b) * S + s) * H + h]);
+                        acc += hv * inv_v;
+                    }
+                }
+            }
+            const float pq = pgnmi::simd::quantize_bf16_rtn(acc);
+            pooled[h] = pq;
+            sq_sum += pgnmi::simd::quantize_bf16_rtn(pq * pq);
+        }
+        const float inv_n = pgnmi::simd::quantize_bf16_rtn(1.0f / std::sqrt(sq_sum + eps));
+        for (uint32_t h = 0; h < H; ++h) {
+            out[static_cast<size_t>(b) * H + h] = pgnmi::simd::quantize_bf16_rtn(pooled[h] * inv_n);
+        }
+    }
+    return out;
+}
+
 #if defined(PGNMI_WITH_TT_METAL) && PGNMI_WITH_TT_METAL
 #include <tt-metalium/bfloat16.hpp>
 #include <tt-metalium/core_coord.hpp>
@@ -140,6 +185,51 @@ inline std::vector<float> cosine_topk_score_tile_ref(
     return out;
 }
 
+// Tile-exact Grayskull BF16 reference mirroring kernels/compute/fused_mean_pool_l2norm_compute.cpp
+inline std::vector<float> fused_mean_pool_l2norm_tile_ref(
+    const float* H_seq,
+    const uint8_t* mask,
+    uint32_t B,
+    uint32_t S,
+    uint32_t H,
+    bool cls_pooling = false,
+    float eps = 1e-10f)
+{
+    std::vector<float> out(static_cast<size_t>(B) * H, 0.0f);
+    std::vector<float> pooled(H, 0.0f);
+    for (uint32_t b = 0; b < B; ++b) {
+        uint32_t valid = 0;
+        for (uint32_t s = 0; s < S; ++s) {
+            if (mask[static_cast<size_t>(b) * S + s]) ++valid;
+        }
+        if (valid == 0) valid = 1;
+        const float inv_v = pgnmi::simd::quantize_bf16_rtn(1.0f / static_cast<float>(valid));
+        float sq_sum = 0.0f;
+        for (uint32_t h = 0; h < H; ++h) {
+            float acc = 0.0f;
+            if (cls_pooling) {
+                acc = pgnmi::simd::quantize_bf16_rtn(H_seq[(static_cast<size_t>(b) * S) * H + h]);
+            } else {
+                for (uint32_t s = 0; s < S; ++s) {
+                    if (mask[static_cast<size_t>(b) * S + s]) {
+                        const float hv = pgnmi::simd::quantize_bf16_rtn(
+                            H_seq[(static_cast<size_t>(b) * S + s) * H + h]);
+                        acc += hv * inv_v;
+                    }
+                }
+            }
+            const float pq = pgnmi::simd::quantize_bf16_rtn(acc);
+            pooled[h] = pq;
+            sq_sum += pgnmi::simd::quantize_bf16_rtn(pq * pq);
+        }
+        const float inv_n = pgnmi::simd::quantize_bf16_rtn(1.0f / std::sqrt(sq_sum + eps));
+        for (uint32_t h = 0; h < H; ++h) {
+            out[static_cast<size_t>(b) * H + h] = pgnmi::simd::quantize_bf16_rtn(pooled[h] * inv_n);
+        }
+    }
+    return out;
+}
+
 #if defined(PGNMI_WITH_TT_METAL) && PGNMI_WITH_TT_METAL
 // Real tt-metal v0.55.0 Grayskull multicore Program factory for our custom RISC-V Tensix kernels
 inline tt::tt_metal::Program build_abtt_l2norm_program(
@@ -195,7 +285,12 @@ inline tt::tt_metal::Program build_abtt_l2norm_program(
         DataMovementConfig{
             .processor    = DataMovementProcessor::RISCV_1,
             .noc          = NOC::RISCV_1_default,
-            .compile_args = {uint32_t(CBIndex::c_0), uint32_t(CBIndex::c_1), uint32_t(CBIndex::c_2)},
+            .compile_args = {
+                uint32_t(CBIndex::c_0),
+                uint32_t(CBIndex::c_1),
+                uint32_t(CBIndex::c_2),
+                uint32_t(CBIndex::c_3),
+            },
         });
 
     KernelHandle writer_id = CreateKernel(
@@ -224,6 +319,89 @@ inline tt::tt_metal::Program build_abtt_l2norm_program(
         SetRuntimeArgs(program, reader_id, c, {
             x_buf->address(), mu_buf->address(), p_buf->address(),
             pt.start_mt, pt.num_mt, Kt, Nt
+        });
+        SetRuntimeArgs(program, writer_id, c, {
+            out_buf->address(), pt.start_mt, pt.num_mt, Nt
+        });
+    }
+    return program;
+}
+
+// Real tt-metal v0.55.0 Grayskull multicore Program factory for fused Cosine + SFPU Threshold kernel
+inline tt::tt_metal::Program build_cosine_topk_program(
+    tt::tt_metal::IDevice* dev,
+    const std::shared_ptr<tt::tt_metal::Buffer>& q_buf,
+    const std::shared_ptr<tt::tt_metal::Buffer>& kt_buf,
+    const std::shared_ptr<tt::tt_metal::Buffer>& out_buf,
+    uint32_t Mt,
+    uint32_t Kt,
+    uint32_t Nt,
+    bool apply_thresh = true,
+    float tau = 0.55f,
+    const std::string& kernel_root = "kernels")
+{
+    using namespace tt;
+    using namespace tt::tt_metal;
+
+    Program program = CreateProgram();
+    const auto grid = dev->compute_with_storage_grid_size();
+    const auto parts = partition_rows_across_grid(Mt, grid.x, grid.y);
+
+    std::vector<CoreRange> active_ranges;
+    active_ranges.reserve(parts.size());
+    for (const auto& pt : parts) {
+        active_ranges.emplace_back(CoreCoord{pt.core_x, pt.core_y}, CoreCoord{pt.core_x, pt.core_y});
+    }
+    CoreRangeSet cores(active_ranges);
+
+    constexpr uint32_t tile_bytes = sizeof(bfloat16) * constants::TILE_HEIGHT * constants::TILE_WIDTH;
+    auto add_cb = [&](CBIndex idx, uint32_t num_tiles) {
+        CircularBufferConfig cfg(num_tiles * tile_bytes, {{idx, DataFormat::Float16_b}});
+        cfg.set_page_size(idx, tile_bytes);
+        CreateCircularBuffer(program, cores, cfg);
+    };
+    add_cb(CBIndex::c_0, 2);
+    add_cb(CBIndex::c_1, 2);
+    add_cb(CBIndex::c_16, 2);
+
+    float neg_tau = -tau;
+    uint32_t neg_tau_bits = 0;
+    std::memcpy(&neg_tau_bits, &neg_tau, sizeof(neg_tau_bits));
+
+    KernelHandle reader_id = CreateKernel(
+        program,
+        kernel_root + "/dataflow/reader_cosine_topk.cpp",
+        cores,
+        DataMovementConfig{
+            .processor    = DataMovementProcessor::RISCV_1,
+            .noc          = NOC::RISCV_1_default,
+            .compile_args = {uint32_t(CBIndex::c_0), uint32_t(CBIndex::c_1)},
+        });
+
+    KernelHandle writer_id = CreateKernel(
+        program,
+        kernel_root + "/dataflow/writer_abtt_l2norm.cpp",
+        cores,
+        DataMovementConfig{
+            .processor    = DataMovementProcessor::RISCV_0,
+            .noc          = NOC::RISCV_0_default,
+            .compile_args = {uint32_t(CBIndex::c_16)},
+        });
+
+    for (const auto& pt : parts) {
+        CoreCoord c{pt.core_x, pt.core_y};
+        CreateKernel(
+            program,
+            kernel_root + "/compute/cosine_topk_score_compute.cpp",
+            c,
+            ComputeConfig{
+                .math_fidelity    = MathFidelity::HiFi2,
+                .fp32_dest_acc_en = false,
+                .math_approx_mode = false,
+                .compile_args     = {pt.num_mt, Kt, Nt, apply_thresh ? 1u : 0u, neg_tau_bits},
+            });
+        SetRuntimeArgs(program, reader_id, c, {
+            q_buf->address(), kt_buf->address(), pt.start_mt, pt.num_mt, Kt, Nt
         });
         SetRuntimeArgs(program, writer_id, c, {
             out_buf->address(), pt.start_mt, pt.num_mt, Nt

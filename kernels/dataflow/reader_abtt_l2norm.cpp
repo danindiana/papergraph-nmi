@@ -3,7 +3,8 @@
 //
 // Custom Tenstorrent Grayskull NCRISC Dataflow Reader Kernel (tt-metal v0.55.0)
 // Streams tiled BF16 embeddings X [Mt, Kt], broadcast ABTT corpus mean tile mu [1, Kt],
-// and ABTT orthogonal projection matrix P_nmi [Kt, Nt] from DRAM into Tensix L1 CBs.
+// ABTT orthogonal projection matrix P_nmi [Kt, Nt], and initializes the 1.0f BF16
+// reduction scaler tile in CBIndex::c_3 (fixing potential CB wait deadlock on silicon!).
 
 #include "dataflow_api.h"
 #include <cstdint>
@@ -17,11 +18,22 @@ void kernel_main() {
     const uint32_t Kt           = get_arg_val<uint32_t>(5);
     const uint32_t Nt           = get_arg_val<uint32_t>(6);
 
-    constexpr uint32_t cb_x  = get_compile_time_arg_val(0); // CBIndex::c_0
-    constexpr uint32_t cb_mu = get_compile_time_arg_val(1); // CBIndex::c_1
-    constexpr uint32_t cb_p  = get_compile_time_arg_val(2); // CBIndex::c_2
+    constexpr uint32_t cb_x      = get_compile_time_arg_val(0); // CBIndex::c_0
+    constexpr uint32_t cb_mu     = get_compile_time_arg_val(1); // CBIndex::c_1
+    constexpr uint32_t cb_p      = get_compile_time_arg_val(2); // CBIndex::c_2
+    constexpr uint32_t cb_scaler = get_compile_time_arg_val(3); // CBIndex::c_3
 
     const uint32_t tile_bytes = get_tile_size(cb_x);
+
+    // Initialize constant 1.0f BF16 (0x3F80) reduction scaler tile once in L1 CB3
+    cb_reserve_back(cb_scaler, 1);
+    volatile tt_l1_ptr uint16_t* scaler_ptr =
+        reinterpret_cast<volatile tt_l1_ptr uint16_t*>(get_write_ptr(cb_scaler));
+    constexpr uint32_t TILE_ELEMS = 32 * 32;
+    for (uint32_t i = 0; i < TILE_ELEMS; ++i) {
+        scaler_ptr[i] = 0x3F80u; // IEEE-754 BFLOAT16 1.0f
+    }
+    cb_push_back(cb_scaler, 1);
 
     const InterleavedAddrGenFast<true> x_gen = {
         .bank_base_address = x_addr,

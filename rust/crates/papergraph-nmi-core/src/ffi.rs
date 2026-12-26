@@ -4,7 +4,11 @@
 use crate::abtt::{apply_abtt_l2norm, fit_abtt};
 use crate::f16_simd::{dot_f16_f32, has_avx2_f16c_fma};
 use crate::fusion::eval_roc_auc;
+use crate::graph::token_jaccard;
+use crate::indexer::strip_domain_jargon_full;
 use crate::store::search_f16_slice_topk;
+use std::ffi::CStr;
+use std::os::raw::c_char;
 use std::slice;
 
 #[repr(C)]
@@ -140,4 +144,45 @@ pub unsafe extern "C" fn pgnmi_eval_roc_auc(
         mean_neg: r.mean_neg,
         separation: r.separation,
     }
+}
+
+/// Compute token Jaccard similarity between two NUL-terminated UTF-8 strings.
+///
+/// # Safety
+/// `a` and `b` must be valid NUL-terminated C strings.
+#[no_mangle]
+pub unsafe extern "C" fn pgnmi_token_jaccard(a: *const c_char, b: *const c_char) -> f64 {
+    if a.is_null() || b.is_null() {
+        return 0.0;
+    }
+    let sa = CStr::from_ptr(a).to_string_lossy();
+    let sb = CStr::from_ptr(b).to_string_lossy();
+    token_jaccard(&sa, &sb)
+}
+
+/// Strip scientific discipline jargon from `input` into caller-supplied `out_buf` (NUL-terminated).
+/// Returns byte length written (excluding NUL), or 0 on null/empty input.
+///
+/// # Safety
+/// `input` must be NUL-terminated and `out_buf` must be writable for `out_cap` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn pgnmi_strip_domain_jargon(
+    input: *const c_char,
+    out_buf: *mut c_char,
+    out_cap: usize,
+) -> usize {
+    if input.is_null() || out_buf.is_null() || out_cap == 0 {
+        return 0;
+    }
+    let s = CStr::from_ptr(input).to_string_lossy();
+    let cleaned = strip_domain_jargon_full(&s);
+    let bytes = cleaned.as_bytes();
+    let mut n = bytes.len().min(out_cap - 1);
+    while n > 0 && !cleaned.is_char_boundary(n) {
+        n -= 1;
+    }
+    let dst = slice::from_raw_parts_mut(out_buf as *mut u8, out_cap);
+    dst[..n].copy_from_slice(&bytes[..n]);
+    dst[n] = 0;
+    n
 }

@@ -12,6 +12,9 @@ use std::collections::BinaryHeap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub const MAX_MMAP_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub const MAX_DIM: usize = 16_384;
@@ -106,34 +109,39 @@ impl F16Slab {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid dim"));
         }
         let bytes_len = validate_regular_slab(path)? as usize;
-        let row_bytes = dim * 2;
+        let row_bytes = dim
+            .checked_mul(2)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "dim overflow"))?;
         let count = bytes_len / row_bytes;
-        let used_bytes = count * row_bytes;
+        let used_bytes = count
+            .checked_mul(row_bytes)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "slab byte overflow"))?;
         let mut raw = vec![0u8; used_bytes];
         let mut f = File::open(path)?;
         f.read_exact(&mut raw)?;
-        let mut data = Vec::with_capacity(count * dim);
+        let mut data = Vec::with_capacity(count.saturating_mul(dim));
         for &chunk in raw.as_chunks::<2>().0 {
             data.push(u16::from_le_bytes(chunk));
         }
         Ok(Self { count, dim, data })
     }
 
-    /// Atomically persist slab via temp file + fsync + rename (mirrors `_atomic_write_bytes`).
+    /// Atomically persist slab via exclusive temp file (`O_EXCL`) + fsync + rename.
     pub fn write_atomic(&self, target: &Path) -> io::Result<()> {
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
+        let seq = TMP_COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
         let tmp = PathBuf::from(format!(
-            "{}.{}.tmp",
+            "{}.{}.{}.tmp",
             target.display(),
-            std::process::id()
+            std::process::id(),
+            seq
         ));
-        {
+        let res = (|| -> io::Result<()> {
             let mut f = OpenOptions::new()
                 .write(true)
-                .create(true)
-                .truncate(true)
+                .create_new(true)
                 .open(&tmp)?;
             let mut buf = Vec::with_capacity(self.data.len() * 2);
             for &h in &self.data {
@@ -141,9 +149,13 @@ impl F16Slab {
             }
             f.write_all(&buf)?;
             f.sync_all()?;
+            fs::rename(&tmp, target)?;
+            Ok(())
+        })();
+        if res.is_err() {
+            let _ = fs::remove_file(&tmp);
         }
-        fs::rename(&tmp, target)?;
-        Ok(())
+        res
     }
 
     /// Exact single- or multi-threaded SIMD Top-K cosine search over the float16 slab.
@@ -171,7 +183,11 @@ pub fn search_f16_slice_topk(
     if count == 0 || dim == 0 || top_k == 0 || query_raw.len() != dim || min_score.is_nan() {
         return Vec::new();
     }
-    if slab.len() < count * dim {
+    let needed = match count.checked_mul(dim) {
+        Some(n) => n,
+        None => return Vec::new(),
+    };
+    if slab.len() < needed {
         return Vec::new();
     }
     let mut q = query_raw.to_vec();

@@ -7,6 +7,7 @@ use papergraph_nmi::abtt::{apply_abtt_l2norm, fit_abtt};
 use papergraph_nmi::coprocessor::CoprocessorClient;
 use papergraph_nmi::f16_simd::{f32_to_f16, has_avx2_f16c_fma, l2_normalize};
 use papergraph_nmi::fusion::eval_roc_auc;
+use papergraph_nmi::indexer::{chunk_paper_sections, strip_domain_jargon_full};
 use papergraph_nmi::store::{inspect_index_dir, search_f16_slice_topk};
 use papergraph_nmi::watchdog::{evaluate_watchdog, HardwareSnapshot, Severity};
 use std::env;
@@ -25,6 +26,8 @@ fn print_usage() {
          \x20 pgnmi bench-abtt [--rows 4096] [--dim 384] [--threads 8]\n\
          \x20 pgnmi eval-auc --pos 0.91,0.85,0.80 --neg 0.42,0.55,0.61\n\
          \x20 pgnmi store-info <INDEX_DIR>\n\
+         \x20 pgnmi strip-jargon <TEXT>\n\
+         \x20 pgnmi chunk-md <MARKDOWN_FILE> [--max-chunks 6]\n\
          \x20 pgnmi watchdog-eval --temp 54.0 --aer 0 --unindexed 5 --threshold 25"
     );
 }
@@ -198,6 +201,37 @@ fn main() -> ExitCode {
                 println!("TOTAL: {total_rows} vectors ({total_mb:.2} MiB)");
             }
             ExitCode::SUCCESS
+        }
+        "strip-jargon" => {
+            let text = args[1..].join(" ");
+            println!("{}", strip_domain_jargon_full(&text));
+            ExitCode::SUCCESS
+        }
+        "chunk-md" => {
+            let path = match args.get(1) {
+                Some(p) => p,
+                None => {
+                    eprintln!("Usage: pgnmi chunk-md <MARKDOWN_FILE> [--max-chunks 6]");
+                    return ExitCode::from(2);
+                }
+            };
+            let max_c: usize = arg_val(&args, "--max-chunks")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(6);
+            match std::fs::read_to_string(path) {
+                Ok(md) => {
+                    let chunks = chunk_paper_sections(&md, "", max_c);
+                    for (i, (sec, body)) in chunks.iter().enumerate() {
+                        let preview: String = body.chars().take(120).collect();
+                        println!("[{i}] {sec}: {preview}");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("Failed to read {path}: {e}");
+                    ExitCode::from(2)
+                }
+            }
         }
         "watchdog-eval" => {
             let temp: f32 = arg_val(&args, "--temp").and_then(|v| v.parse().ok()).unwrap_or(52.0);

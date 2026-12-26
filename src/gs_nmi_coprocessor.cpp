@@ -11,6 +11,7 @@
 #include "gs_bert_encoder.hpp"
 
 #include <arpa/inet.h>
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <csignal>
@@ -31,7 +32,7 @@
 using namespace pgnmi;
 
 static std::atomic<bool> g_stop{false};
-static int g_listen_fd = -1;
+static std::atomic<int> g_listen_fd{-1};
 static std::atomic<int> g_active_clients{0};
 static constexpr int MAX_CONCURRENT_CLIENTS = 64;
 static constexpr size_t MAX_EMBED_BATCH_TEXTS = 4096;
@@ -42,17 +43,26 @@ static constexpr uint32_t MAX_DIM = 4096;
 
 static void handle_sig(int) {
     g_stop.store(true);
-    if (g_listen_fd >= 0) {
-        ::shutdown(g_listen_fd, SHUT_RDWR);
-        ::close(g_listen_fd);
-        g_listen_fd = -1;
+    int fd = g_listen_fd.exchange(-1);
+    if (fd >= 0) {
+        ::shutdown(fd, SHUT_RDWR);
+        ::close(fd);
     }
 }
 
 // ============================================================================
 // Fast Base64 & IEEE-754 FP16 helpers for high-speed binary LAN transfers
 // ============================================================================
-static const char B64_ENC[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+static constexpr char B64_ENC[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static constexpr std::array<int8_t, 256> make_b64_decode_table() {
+    std::array<int8_t, 256> t{};
+    for (size_t i = 0; i < 256; ++i) t[i] = -1;
+    for (int i = 0; i < 64; ++i) t[static_cast<unsigned char>(B64_ENC[i])] = static_cast<int8_t>(i);
+    return t;
+}
+
+static constexpr std::array<int8_t, 256> B64_DEC_TABLE = make_b64_decode_table();
 
 static std::string b64_encode(const uint8_t* data, size_t len) {
     std::string out;
@@ -69,21 +79,20 @@ static std::string b64_encode(const uint8_t* data, size_t len) {
     return out;
 }
 
-static std::vector<uint8_t> b64_decode(const std::string& s) {
-    static int8_t T[256];
-    static bool init = false;
-    if (!init) {
-        std::memset(T, -1, sizeof(T));
-        for (int i = 0; i < 64; ++i) T[static_cast<unsigned char>(B64_ENC[i])] = static_cast<int8_t>(i);
-        init = true;
-    }
-    std::vector<uint8_t> out;
+static bool b64_decode_checked(const std::string& s, std::vector<uint8_t>& out) {
+    out.clear();
     out.reserve((s.size() * 3) / 4);
     int val = 0, valb = -8;
+    bool seen_pad = false;
     for (unsigned char c : s) {
-        if (c == '=') break;
-        int8_t d = T[c];
-        if (d < 0) continue;
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+        if (c == '=') {
+            seen_pad = true;
+            continue;
+        }
+        if (seen_pad) return false; // non-padding byte after '='
+        int8_t d = B64_DEC_TABLE[c];
+        if (d < 0) return false; // reject malformed non-Base64 characters
         val = (val << 6) + d;
         valb += 6;
         if (valb >= 0) {
@@ -91,7 +100,7 @@ static std::vector<uint8_t> b64_decode(const std::string& s) {
             valb -= 8;
         }
     }
-    return out;
+    return true;
 }
 
 static uint16_t f32_to_f16(float f) {
@@ -108,10 +117,18 @@ static uint16_t f32_to_f16(float f) {
         if (exp < -10) return static_cast<uint16_t>(sign);
         mant |= 0x00800000u;
         uint32_t shift = static_cast<uint32_t>(14 - exp);
-        return static_cast<uint16_t>(sign | (mant >> shift));
+        uint32_t half_sub = (mant + (1u << (shift - 1))) >> shift;
+        return static_cast<uint16_t>(sign | half_sub);
     }
     if (exp >= 31) return static_cast<uint16_t>(sign | 0x7BFFu); // clamp finite overflow to max f16
-    return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exp) << 10) | ((mant + 0x1000u) >> 13));
+    uint32_t half_mant = (mant + 0x1000u) >> 13;
+    if (half_mant == 0x0400u) {
+        // Carry into exponent cleanly instead of bitwise-OR corruption (e.g., 1.999999f -> 2.0f)
+        half_mant = 0;
+        ++exp;
+        if (exp >= 31) return static_cast<uint16_t>(sign | 0x7BFFu);
+    }
+    return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exp) << 10) | half_mant);
 }
 
 static bool all_finite_f32(const float* p, size_t n) {
@@ -481,6 +498,7 @@ static bool read_http_request(int fd, std::string& method, std::string& path,
     {
         std::istringstream rl(req_line);
         rl >> method >> path;
+        if (method.empty() || path.empty()) return false;
     }
     std::string line;
     size_t content_len = 0;
@@ -496,6 +514,9 @@ static bool read_http_request(int fd, std::string& method, std::string& path,
         v = (vs == std::string::npos) ? "" : v.substr(vs);
         size_t ve = v.find_last_not_of(" \t");
         if (ve != std::string::npos) v.resize(ve + 1);
+        if (k == "transfer-encoding") {
+            return false; // Reject chunked/TE framing to prevent RFC 9112 CL.TE/TE.CL smuggling
+        }
         if (k == "content-length") {
             if (v.empty()) return false;
             for (unsigned char ch : v) {
@@ -656,8 +677,12 @@ static void handle_client(int cfd, DualCardCoprocessor* coproc, const std::strin
             uint32_t N = static_cast<uint32_t>(n_raw);
             uint32_t D = static_cast<uint32_t>(d_raw);
             uint32_t top_k = std::min<uint32_t>(static_cast<uint32_t>(tk_raw), N);
-            auto qb = b64_decode(req.at("queries_f32_b64").get<std::string>());
-            auto kb = b64_decode(req.at("keys_f32_b64").get<std::string>());
+            std::vector<uint8_t> qb, kb;
+            if (!b64_decode_checked(req.at("queries_f32_b64").get<std::string>(), qb) ||
+                !b64_decode_checked(req.at("keys_f32_b64").get<std::string>(), kb)) {
+                send_json(cfd, 400, "Bad Request", {{"error", "Malformed Base64 payload"}});
+                return;
+            }
             if (qb.size() != static_cast<size_t>(M) * D * 4 || kb.size() != static_cast<size_t>(N) * D * 4) {
                 send_json(cfd, 400, "Bad Request", {{"error", "Buffer size mismatch"}});
                 return;
@@ -702,8 +727,12 @@ static void handle_client(int cfd, DualCardCoprocessor* coproc, const std::strin
             uint32_t D_in = static_cast<uint32_t>(di_raw);
             uint32_t D_out = static_cast<uint32_t>(do_raw);
             bool l2n = req.value("l2_normalize", true);
-            auto xb = b64_decode(req.at("vectors_f32_b64").get<std::string>());
-            auto pb = b64_decode(req.at("proj_f32_b64").get<std::string>());
+            std::vector<uint8_t> xb, pb;
+            if (!b64_decode_checked(req.at("vectors_f32_b64").get<std::string>(), xb) ||
+                !b64_decode_checked(req.at("proj_f32_b64").get<std::string>(), pb)) {
+                send_json(cfd, 400, "Bad Request", {{"error", "Malformed Base64 payload"}});
+                return;
+            }
             if (xb.size() != static_cast<size_t>(N) * D_in * 4 || pb.size() != static_cast<size_t>(D_in) * D_out * 4) {
                 send_json(cfd, 400, "Bad Request", {{"error", "Buffer size mismatch"}});
                 return;
@@ -778,7 +807,7 @@ int main(int argc, char** argv) {
         ::close(sfd);
         throw std::runtime_error("listen() failed");
     }
-    g_listen_fd = sfd;
+    g_listen_fd.store(sfd);
 
     std::cout << "[gs_nmi_coprocessor] READY on http://" << bind_host << ":" << port
               << " (model=" << coproc.model_name() << ", dim=" << coproc.hidden_size()
@@ -802,6 +831,7 @@ int main(int argc, char** argv) {
     }
 
     std::cout << "[gs_nmi_coprocessor] Shutting down cleanly..." << std::endl;
-    if (g_listen_fd >= 0) { ::close(g_listen_fd); g_listen_fd = -1; }
+    int final_fd = g_listen_fd.exchange(-1);
+    if (final_fd >= 0) ::close(final_fd);
     return 0;
 }

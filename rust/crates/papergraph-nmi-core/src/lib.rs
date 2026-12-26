@@ -9,6 +9,8 @@ pub mod coprocessor;
 pub mod f16_simd;
 pub mod ffi;
 pub mod fusion;
+pub mod graph;
+pub mod indexer;
 pub mod store;
 pub mod watchdog;
 
@@ -161,5 +163,124 @@ mod tests {
         assert_eq!(crit.overall, Severity::Critical);
         assert!(!crit.should_sync);
         assert_eq!(crit.exit_code, 1);
+    }
+
+    #[test]
+    fn adversarial_crlf_injection_and_malformed_base64_rejected() {
+        use crate::coprocessor::CoprocessorClient;
+        assert!(CoprocessorClient::new("http://127.0.0.1:8889\r\nX-Evil: 1", "", 5).is_err());
+        assert!(CoprocessorClient::new("http://127.0.0.1:8889", "tok\r\nX-Inject: 1", 5).is_err());
+        assert!(CoprocessorClient::new("http://127.0.0.1/evil:8889", "", 5).is_err());
+        // Non-trailing padding and invalid chars must be rejected
+        assert!(base64_decode("YQ==YQ==").is_err());
+        assert!(base64_decode("YQ=A").is_err());
+        assert!(base64_decode("!!!!").is_err());
+    }
+
+    #[test]
+    fn adversarial_f16_rounding_carry_and_concurrent_atomic_write() {
+        // 1.999999f rounds up to exact 2.0f (carry into exponent, not bitwise-OR corruption to 1.0f!)
+        let two = f16_to_f32(f32_to_f16(1.999999f32));
+        assert!((two - 2.0).abs() < 1e-4, "expected 2.0, got {two}");
+        let one = f16_to_f32(f32_to_f16(0.999999f32));
+        assert!((one - 1.0).abs() < 1e-4, "expected 1.0, got {one}");
+        assert!(f16_to_f32(f32_to_f16(f32::NAN)).is_nan());
+        assert!(f16_to_f32(f32_to_f16(f32::INFINITY)).is_infinite());
+
+        // Concurrent atomic writes from 8 threads targeting the same slab path must never collide
+        let target = std::env::temp_dir().join(format!("pgnmi_conc_{}.f16", std::process::id()));
+        let slab = F16Slab::from_f32_rows(&vec![0.25f32; 64 * 16], 16).unwrap();
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                let sc = slab.clone();
+                let tp = target.clone();
+                s.spawn(move || {
+                    for _ in 0..4 {
+                        sc.write_atomic(&tp).unwrap();
+                    }
+                });
+            }
+        });
+        let loaded = F16Slab::load_file(&target, 16).unwrap();
+        assert_eq!(loaded.count, 64);
+
+        // Symlink rejection check on Unix
+        #[cfg(unix)]
+        {
+            let link = std::env::temp_dir().join(format!("pgnmi_sym_{}.f16", std::process::id()));
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(F16Slab::load_file(&link, 16).is_err());
+            let _ = std::fs::remove_file(&link);
+        }
+        let _ = std::fs::remove_file(&target);
+    }
+
+    #[test]
+    fn migrated_indexer_and_graph_novel_analogy_mining() {
+        use crate::graph::{citation_hop_distance, mine_novel_analogies_f16, token_jaccard};
+        use crate::indexer::{
+            build_domain_stripped_mechanism_card, chunk_paper_sections, clean_md_snippet,
+            compute_incremental_delta, strip_domain_jargon_full, MechanismCardInput,
+        };
+        use std::collections::{HashMap, HashSet};
+
+        // Multi-word discipline stripping + word-boundary preservation
+        let stripped = strip_domain_jargon_full(
+            "Statistical Physics Boltzmann distribution vs Machine Learning Softmax in NLP",
+        );
+        assert!(!stripped.to_ascii_lowercase().contains("statistical physics"));
+        assert!(!stripped.to_ascii_lowercase().contains("machine learning"));
+        assert!(!stripped.to_ascii_lowercase().contains("nlp"));
+        assert!(stripped.contains("Boltzmann") && stripped.contains("Softmax"));
+
+        // UTF-8 safe markdown cleaning & chunking
+        let md = "# Summary\nOkay, here is the summary.\n## Core Mechanism\nThe partition function Z = Σ exp(-β E_i) normalizes microstate probabilities over finite energy spectra cleanly and deterministically.\n### Invariants\nEnergy zero-point shift invariance leaves equilibrium probabilities strictly unchanged across arbitrary additive constants.";
+        let cleaned = clean_md_snippet(md, 140);
+        assert!(!cleaned.starts_with("Okay"));
+        let chunks = chunk_paper_sections(md, "", 4);
+        assert!(!chunks.is_empty());
+
+        let card = build_domain_stripped_mechanism_card(&MechanismCardInput {
+            name: "Statistical Physics Boltzmann Normalization",
+            description: "Maps energy spectrum to simplex via partition function Z",
+            equations: &["P_i = exp(-E_i/kT)/Z"],
+            invariants: &["unit_sum", "shift_invariance"],
+            computational_ops: &["negate", "exp", "normalize"],
+            input_types: &["energy_vector"],
+            output_types: &["probability_simplex"],
+            assumptions: &["T > 0"],
+        });
+        assert!(card.contains("P_i = exp(-E_i/kT)/Z"));
+        assert!(!card.to_ascii_lowercase().contains("statistical physics"));
+
+        // Incremental delta diff
+        let (add, rem) = compute_incremental_delta(&["p1", "p2", "p3"], &["p1", "p0"]);
+        assert_eq!(add, vec!["p2", "p3"]);
+        assert_eq!(rem, vec!["p0"]);
+
+        // Citation-hop & novel cross-domain analogy mining
+        let mut adj: HashMap<String, HashSet<String>> = HashMap::new();
+        adj.entry("m0".into()).or_default().insert("m1".into());
+        adj.entry("m1".into()).or_default().insert("m0".into());
+        let papers: HashMap<String, HashSet<String>> = HashMap::new();
+        assert_eq!(citation_hop_distance("m0", "m1", &adj, &papers).label, "1");
+        assert_eq!(citation_hop_distance("m0", "m2", &adj, &papers).label, "3+");
+
+        // 3 mechanisms: m0 (physics) and m2 (ml) share identical vector & hop 3+ -> mined as novel!
+        let mut v = vec![0.0f32; 16];
+        v[0] = 1.0;
+        let mut rows = vec![0.0f32; 3 * 16];
+        rows[0..16].copy_from_slice(&v);
+        rows[16..32].copy_from_slice(&v); // m1 same paper/edge hop 1 -> excluded
+        rows[32..48].copy_from_slice(&v); // m2 cross-domain hop 3+ -> mined!
+        let slab = F16Slab::from_f32_rows(&rows, 16).unwrap();
+        let ids = vec!["m0".into(), "m1".into(), "m2".into()];
+        let discs = vec!["physics".into(), "ml".into(), "ml".into()];
+        let mined = mine_novel_analogies_f16(&slab.data, 3, 16, &ids, &discs, &adj, &papers, 0.8, 5);
+        assert_eq!(mined.len(), 1);
+        assert_eq!((mined[0].src_idx, mined[0].dst_idx), (0, 2));
+        assert!(mined[0].combined_score > 1.0);
+        assert!(token_jaccard("softmax exponential norm", "boltzmann exponential norm") > 0.4);
     }
 }

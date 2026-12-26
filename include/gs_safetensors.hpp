@@ -34,7 +34,7 @@ class UmdProcessLock {
     int fd_ = -1;
 public:
     explicit UmdProcessLock(bool non_blocking = false) {
-        fd_ = ::open("/tmp/grayskull_tt_metal_umd.lock", O_CREAT | O_RDWR, 0666);
+        fd_ = ::open("/tmp/grayskull_tt_metal_umd.lock", O_CREAT | O_RDWR | O_NOFOLLOW, 0600);
         if (fd_ < 0) throw std::runtime_error("Failed to open /tmp/grayskull_tt_metal_umd.lock");
         int op = LOCK_EX | (non_blocking ? LOCK_NB : 0);
         if (::flock(fd_, op) != 0) {
@@ -180,9 +180,14 @@ public:
         if (fsize_ < 8) throw std::runtime_error("Truncated safetensors: " + path);
         uint64_t hlen = 0;
         std::memcpy(&hlen, base, 8);
-        if (8 + hlen > fsize_) throw std::runtime_error("Invalid safetensors header: " + path);
-        std::string hdr_str(reinterpret_cast<const char*>(base + 8), hlen);
+        // Overflow-safe bounds check (prevents 8 + hlen uint64 wraparound & OOB header read)
+        if (hlen > static_cast<uint64_t>(fsize_ - 8) || hlen > 64ULL * 1024ULL * 1024ULL) {
+            throw std::runtime_error("Invalid safetensors header length: " + path);
+        }
+        const uint64_t data_bytes = static_cast<uint64_t>(fsize_ - 8) - hlen;
+        std::string hdr_str(reinterpret_cast<const char*>(base + 8), static_cast<size_t>(hlen));
         auto j = nlohmann::json::parse(hdr_str);
+        if (!j.is_object()) throw std::runtime_error("Safetensors header must be JSON object");
         data_base_ = base + 8 + hlen;
         for (auto& [k, v] : j.items()) {
             if (k == "__metadata__") continue;
@@ -191,6 +196,9 @@ public:
             for (auto& d : v.at("shape")) m.shape.push_back(d.get<uint32_t>());
             m.off_begin = v.at("data_offsets").at(0).get<uint64_t>();
             m.off_end   = v.at("data_offsets").at(1).get<uint64_t>();
+            if (m.off_begin > m.off_end || m.off_end > data_bytes) {
+                throw std::runtime_error("Out-of-bounds safetensors data_offsets for tensor: " + k);
+            }
             metas_[k] = std::move(m);
         }
     }
@@ -208,14 +216,23 @@ public:
     const float* f32_ptr(const std::string& name) const {
         const auto& m = meta(name);
         if (m.dtype != "F32") throw std::runtime_error("Expected F32 tensor: " + name);
+        if (((m.off_end - m.off_begin) % sizeof(float)) != 0) {
+            throw std::runtime_error("Unaligned F32 tensor byte length: " + name);
+        }
         return reinterpret_cast<const float*>(data_base_ + m.off_begin);
     }
 
     std::vector<float> f32_vec(const std::string& name) const {
         const auto& m = meta(name);
-        size_t n = (m.off_end - m.off_begin) / sizeof(float);
-        const float* p = f32_ptr(name);
-        return std::vector<float>(p, p + n);
+        if (m.dtype != "F32") throw std::runtime_error("Expected F32 tensor: " + name);
+        const uint64_t byte_len = m.off_end - m.off_begin;
+        if ((byte_len % sizeof(float)) != 0) {
+            throw std::runtime_error("Unaligned F32 tensor byte length: " + name);
+        }
+        const size_t n = static_cast<size_t>(byte_len / sizeof(float));
+        std::vector<float> out(n);
+        if (n > 0) std::memcpy(out.data(), data_base_ + m.off_begin, static_cast<size_t>(byte_len));
+        return out;
     }
 };
 
@@ -229,6 +246,9 @@ inline BertConfig load_bert_config(const std::string& model_dir, const std::stri
     c.intermediate_size = j.at("intermediate_size").get<uint32_t>();
     c.num_hidden_layers = j.at("num_hidden_layers").get<uint32_t>();
     c.num_attention_heads = j.at("num_attention_heads").get<uint32_t>();
+    if (c.num_attention_heads == 0 || (c.hidden_size % c.num_attention_heads) != 0) {
+        throw std::runtime_error("Invalid num_attention_heads in config.json");
+    }
     c.head_dim = c.hidden_size / c.num_attention_heads;
     c.vocab_size = j.at("vocab_size").get<uint32_t>();
     c.max_position_embeddings = j.value("max_position_embeddings", 512u);

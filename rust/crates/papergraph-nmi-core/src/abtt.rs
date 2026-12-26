@@ -178,38 +178,7 @@ pub fn apply_abtt_l2norm(
     out
 }
 
-/// Strip surface discipline jargon from mechanism cards prior to NMI encoding.
+/// Strip surface discipline jargon (46+ multi-word phrases) from mechanism cards prior to NMI encoding.
 pub fn strip_domain_jargon(card: &str) -> String {
-    const STOP_TERMS: [&str; 16] = [
-        "biology",
-        "biological",
-        "clinical",
-        "patient",
-        "neuroscience",
-        "cortical",
-        "physics",
-        "quantum",
-        "financial",
-        "economics",
-        "chemical",
-        "molecular",
-        "astronomy",
-        "cosmology",
-        "genomic",
-        "medical",
-    ];
-    let mut out = String::with_capacity(card.len());
-    for tok in card.split_whitespace() {
-        let lower = tok
-            .trim_matches(|c: char| !c.is_alphanumeric())
-            .to_ascii_lowercase();
-        if STOP_TERMS.contains(&lower.as_str()) {
-            continue;
-        }
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(tok);
-    }
-    out
+    crate::indexer::strip_domain_jargon_full(card)
 }

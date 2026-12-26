@@ -2,6 +2,27 @@
 
 All notable changes to **PaperGraph NMI** are documented in this file.
 
+## [2.1.0] — 2026-12-26
+
+### Added
+- **2 Additional Custom Grayskull RISC-V Tensix Kernels (6 Total Kernels in `kernels/`):**
+  - `kernels/dataflow/reader_cosine_topk.cpp` (NCRISC blocked `Q` & `K^T` tile reader + `build_cosine_topk_program()` host factory in `include/gs_custom_kernels.hpp`).
+  - `kernels/compute/fused_mean_pool_l2norm_compute.cpp` (TRISC fused masked Mean/CLS pooling + SFPU L2 unit-normalization in L1 SRAM, verified at `min_cos = 0.999995` + all-zero mask finite safety).
+- **Deeper Python → Rust Migration (`rust/crates/papergraph-nmi-core`):**
+  - `src/indexer.rs`: 46-phrase word-boundary discipline jargon stripper, UTF-8 safe markdown cleaner & section chunker, domain-stripped mechanism card builder, and incremental delta diffing (`nmi_indexer.py`).
+  - `src/graph.rs`: Citation-hop distance (`0`/`1`/`2`/`3+` novelty bonuses), upper-triangle AVX2/F16C `f16` novel cross-domain analogy miner, and token Jaccard (`neural_tools.py`).
+  - `src/coprocessor.rs`: Completed `embed_texts_json()`, `similarity_json()`, and `project_json()` endpoints (`nmi_coprocessor.py`).
+  - `src/ffi.rs` + `scripts/pgis_nmi/native_bridge.py`: Added `pgnmi_strip_domain_jargon` & `pgnmi_token_jaccard` C-ABI exports + `pgnmi strip-jargon` and `pgnmi chunk-md` CLI subcommands.
+- **Adversarial Security, Concurrency & Fuzz Suite:**
+  - `tests/test_adversarial_cpp.cpp` (`make test-adversarial` under ASan + UBSan) and `docs/ADVERSARIAL_AUDIT_V2.md`.
+
+### Fixed (10/10 Adversarial Audit Findings)
+- **ADV-01 (Critical):** Fixed IEEE-754 `f32_to_f16` mantissa rounding carry corruption (`1.999999f → 1.0f` bug) in `src/gs_nmi_coprocessor.cpp`.
+- **ADV-02 (Critical):** Fixed `uint64` header-length wraparound, unvalidated tensor `data_offsets`, `num_attention_heads == 0` div-by-zero, and missing `O_NOFOLLOW` lock flag in `include/gs_safetensors.hpp`.
+- **ADV-03 (High):** Fixed live-silicon circular buffer deadlock by initializing `CBIndex::c_3` (`cb_scaler = 1.0f` BF16 `0x3F80`) in `kernels/dataflow/reader_abtt_l2norm.cpp` & `include/gs_custom_kernels.hpp`.
+- **ADV-04..ADV-06 (High):** Eliminated concurrent `b64_decode` data race (`constexpr` lookup table + strict validation), rejected HTTP `Transfer-Encoding` request smuggling, and made `g_listen_fd` atomic in `src/gs_nmi_coprocessor.cpp`.
+- **ADV-07..ADV-10 (Medium):** Blocked CRLF header injection in Rust `CoprocessorClient`, switched Rust `write_atomic` to `O_EXCL` atomic-counter temp files (`8`-thread race safe), fixed UTF-8 overlong/16KB boundary truncation in `include/gs_wordpiece.hpp`, and made `pgnmi chunk-md` UTF-8 char-safe.
+
 ## [2.0.0] — 2026-12-26
 
 ### Added

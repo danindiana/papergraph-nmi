@@ -42,12 +42,16 @@ jobs:
           g++ -std=c++20 -O3 -mavx2 -mf16c -mfma -Wall -Wextra -Iinclude \
             -o bin/bench_custom_kernels src/bench_custom_kernels.cpp -lm
           ./bin/bench_custom_kernels
-      - name: Build & run ASan + UBSan memory-safety pass
+      - name: Build & run ASan + UBSan memory-safety & adversarial fuzz suites
         run: |
           g++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
             -mavx2 -mf16c -mfma -Wall -Wextra -Iinclude \
             -o bin/bench_custom_kernels_asan src/bench_custom_kernels.cpp -lm
           ./bin/bench_custom_kernels_asan
+          g++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -mavx2 -mf16c -mfma -Wall -Wextra -Iinclude \
+            -o bin/test_adversarial_cpp tests/test_adversarial_cpp.cpp -lm
+          ./bin/test_adversarial_cpp
 
   python-ffi-bridge:
     name: Python -> Rust C-ABI FFI Bridge

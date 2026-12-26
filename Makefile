@@ -33,7 +33,7 @@ LDFLAGS := -stdlib=libc++ -lc++ -lc++abi \
            $(TT_BUILD)/lib/libdevice.so \
            -ldl -lpthread -latomic
 
-.PHONY: all bench coprocessor kernels-bench kernels-bench-tt clean
+.PHONY: all bench coprocessor kernels-bench kernels-bench-tt test-adversarial clean
 
 all: bin/bench_phase1_encoders bin/gs_nmi_coprocessor bin/bench_custom_kernels
 
@@ -59,6 +59,12 @@ kernels-bench: bin/bench_custom_kernels
 
 kernels-bench-tt: bin/bench_custom_kernels_tt
 	./bin/bench_custom_kernels_tt
+
+bin/test_adversarial_cpp: tests/test_adversarial_cpp.cpp include/gs_abtt_simd.hpp include/gs_custom_kernels.hpp include/gs_wordpiece.hpp | bin
+	$(CXX) -std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -mavx2 -mf16c -mfma -Wall -Wextra -Iinclude -o $@ tests/test_adversarial_cpp.cpp -lm
+
+test-adversarial: bin/test_adversarial_cpp
+	./bin/test_adversarial_cpp
 
 clean:
 	rm -rf bin/*

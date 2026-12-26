@@ -91,6 +91,16 @@ class NativeNMIBridge:
                 ctypes.c_size_t,
             ]
             lib.pgnmi_eval_roc_auc.restype = _CRocAucReport
+
+            lib.pgnmi_token_jaccard.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+            lib.pgnmi_token_jaccard.restype = ctypes.c_double
+
+            lib.pgnmi_strip_domain_jargon.argtypes = [
+                ctypes.c_char_p,
+                ctypes.c_char_p,
+                ctypes.c_size_t,
+            ]
+            lib.pgnmi_strip_domain_jargon.restype = ctypes.c_size_t
             self._lib = lib
 
     @property
@@ -202,6 +212,22 @@ class NativeNMIBridge:
             "backend": "python_fallback",
         }
 
+    def strip_domain_jargon(self, text: str) -> str:
+        if self._lib is not None:
+            raw = text.encode("utf-8")
+            cap = max(64, len(raw) + 16)
+            buf = ctypes.create_string_buffer(cap)
+            n = self._lib.pgnmi_strip_domain_jargon(raw, buf, cap)
+            return buf.raw[:n].decode("utf-8", errors="ignore")
+        return text
+
+    def token_jaccard(self, a: str, b: str) -> float:
+        if self._lib is not None:
+            return float(self._lib.pgnmi_token_jaccard(a.encode("utf-8"), b.encode("utf-8")))
+        ta = {w for w in a.lower().split() if len(w) >= 3}
+        tb = {w for w in b.lower().split() if len(w) >= 3}
+        return (len(ta & tb) / len(ta | tb)) if (ta and tb) else 0.0
+
 
 def _self_test() -> None:
     bridge = NativeNMIBridge()
@@ -242,15 +268,19 @@ def _self_test() -> None:
     norms = np.linalg.norm(y_rs, axis=1)
     assert np.allclose(norms, 1.0, atol=1e-4)
 
-    # ROC-AUC parity check
+    # ROC-AUC, jargon-strip & token-Jaccard FFI parity checks
     auc = bridge.eval_roc_auc([0.92, 0.88, 0.81], [0.41, 0.55, 0.62])
     assert auc["backend"] == "rust_ffi" and abs(auc["auroc"] - 1.0) < 1e-12
+    stripped = bridge.strip_domain_jargon("Statistical Physics Boltzmann vs Machine Learning Softmax in NLP")
+    assert "statistical physics" not in stripped.lower() and "Boltzmann" in stripped and "Softmax" in stripped
+    jac = bridge.token_jaccard("softmax exponential partition", "boltzmann exponential partition")
+    assert 0.45 < jac < 0.55
 
     speedup = py_ms / max(rs_ms, 1e-6)
     print(
         f"[PASS] Python->Rust FFI Bridge OK (avx2_f16c={bridge.has_avx2_f16c}): "
         f"100K x 384 Top-K Rust={rs_ms:.2f} ms vs NumPy={py_ms:.2f} ms ({speedup:.1f}x faster, "
-        f"top1=#54321 score={hits_rs[0][1]:.4f}, NaN #9999 blocked, ABTT+AUROC parity=OK)"
+        f"top1=#54321 score={hits_rs[0][1]:.4f}, NaN #9999 blocked, ABTT+AUROC+Jargon+Jaccard=OK)"
     )
 
 

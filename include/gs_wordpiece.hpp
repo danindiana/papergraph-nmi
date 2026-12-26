@@ -38,29 +38,35 @@ class WordPieceTokenizer {
         return c <= 32 || c == 127;
     }
 
-    // Minimal UTF-8 decoder -> codepoint; advances idx
+    // Validated UTF-8 decoder -> codepoint; never swallows valid ASCII on malformed bytes
     static uint32_t next_utf8(const std::string& s, size_t& i) {
         unsigned char c = static_cast<unsigned char>(s[i]);
         if (c < 0x80) { ++i; return c; }
-        uint32_t cp = 0xFFFD;
-        size_t len = 1;
-        if ((c & 0xE0) == 0xC0 && i + 1 < s.size()) {
-            cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3F);
-            len = 2;
-        } else if ((c & 0xF0) == 0xE0 && i + 2 < s.size()) {
-            cp = ((c & 0x0F) << 12) |
-                 ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 6) |
-                 (static_cast<unsigned char>(s[i + 2]) & 0x3F);
-            len = 3;
-        } else if ((c & 0xF8) == 0xF0 && i + 3 < s.size()) {
-            cp = ((c & 0x07) << 18) |
-                 ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 12) |
-                 ((static_cast<unsigned char>(s[i + 2]) & 0x3F) << 6) |
-                 (static_cast<unsigned char>(s[i + 3]) & 0x3F);
-            len = 4;
+        auto is_cont = [&](size_t idx) {
+            return idx < s.size() && (static_cast<unsigned char>(s[idx]) & 0xC0) == 0x80;
+        };
+        if ((c & 0xE0) == 0xC0 && is_cont(i + 1)) {
+            uint32_t cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3F);
+            i += 2;
+            return (cp >= 0x80) ? cp : 0xFFFD; // reject overlong
         }
-        i += len;
-        return cp;
+        if ((c & 0xF0) == 0xE0 && is_cont(i + 1) && is_cont(i + 2)) {
+            uint32_t cp = ((c & 0x0F) << 12) |
+                          ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 6) |
+                          (static_cast<unsigned char>(s[i + 2]) & 0x3F);
+            i += 3;
+            return (cp >= 0x800) ? cp : 0xFFFD;
+        }
+        if ((c & 0xF8) == 0xF0 && is_cont(i + 1) && is_cont(i + 2) && is_cont(i + 3)) {
+            uint32_t cp = ((c & 0x07) << 18) |
+                          ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 12) |
+                          ((static_cast<unsigned char>(s[i + 2]) & 0x3F) << 6) |
+                          (static_cast<unsigned char>(s[i + 3]) & 0x3F);
+            i += 4;
+            return (cp >= 0x10000 && cp <= 0x10FFFF) ? cp : 0xFFFD;
+        }
+        ++i;
+        return 0xFFFD;
     }
 
     static void append_utf8(std::string& out, uint32_t cp) {
@@ -220,8 +226,13 @@ public:
             out_mask[0] = 1;
             return 1;
         }
-        // Cap absurdly huge input strings before tokenizing to prevent CPU DoS (max 512 tokens ~ <16 KB)
-        std::string clipped = (text.size() > 16384) ? text.substr(0, 16384) : text;
+        // Cap absurdly huge input strings cleanly on a UTF-8 codepoint boundary to prevent CPU DoS
+        size_t clip_len = std::min<size_t>(text.size(), 16384);
+        while (clip_len > 0 && clip_len < text.size() &&
+               (static_cast<unsigned char>(text[clip_len]) & 0xC0) == 0x80) {
+            --clip_len;
+        }
+        std::string clipped = (clip_len < text.size()) ? text.substr(0, clip_len) : text;
         std::vector<std::string> words;
         basic_tokenize(clipped, words);
         std::vector<int32_t> ids;

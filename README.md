@@ -82,11 +82,13 @@ In `v2.0.0`, ABTT isotropic projection, L2 unit-normalization, and all-pairs cos
 
 | Kernel Source | RISC-V Core | Circular Buffers | Role & Verified Parity |
 |---|---|---|---|
-| [`kernels/dataflow/reader_abtt_l2norm.cpp`](kernels/dataflow/reader_abtt_l2norm.cpp) | **NCRISC** (NoC0) | `CB0` (`X`), `CB1` (`μ`), `CB2` (`P_nmi`) | Async `InterleavedAddrGenFast<true>` tile DMA; caches `μ` persistently in L1 across all `Mt` row blocks. |
+| [`kernels/dataflow/reader_abtt_l2norm.cpp`](kernels/dataflow/reader_abtt_l2norm.cpp) | **NCRISC** (NoC0) | `CB0` (`X`), `CB1` (`μ`), `CB2` (`P_nmi`), `CB3` (`1.0f`) | Async `InterleavedAddrGenFast<true>` tile DMA; caches `μ` and initializes `0x3F80` BF16 reduction scaler tile in L1. |
 | [`kernels/compute/abtt_fused_l2norm_compute.cpp`](kernels/compute/abtt_fused_l2norm_compute.cpp) | **TRISC0/1/2** (FPU+SFPU) | `CB24`–`CB27`, `CB16` | 5-stage fused pipeline: `sub_tiles` → HiFi2 `matmul_tiles` → `reduce_tile<SUM, ROW>` → SFPU `sqrt_tile` + `recip_tile` → `mul_tiles_bcast<COL>`. **`mean_cos = 0.99999`**, **`min_cos = 0.99999`**. |
 | [`kernels/dataflow/writer_abtt_l2norm.cpp`](kernels/dataflow/writer_abtt_l2norm.cpp) | **BRISC** (NoC1) | `CB16` → DRAM | Pipelined `noc_async_write_tile` + `noc_async_writes_flushed()` unit-vector writer. |
+| [`kernels/dataflow/reader_cosine_topk.cpp`](kernels/dataflow/reader_cosine_topk.cpp) | **NCRISC** (NoC0) | `CB0` (`Q`), `CB1` (`K^T`) | Blocked tile streaming for multicore all-pairs NMI cosine similarity (`build_cosine_topk_program`). |
 | [`kernels/compute/cosine_topk_score_compute.cpp`](kernels/compute/cosine_topk_score_compute.cpp) | **TRISC0/1/2** (FPU+SFPU) | `CB0` (`Q`), `CB1` (`K^T`), `CB16` | Fused `Q @ K^T` + in-register SFPU `ReLU(S - τ)` floor clamp for sparse analogy mining. **`max_abs_err = 0.00000`**. |
-| [`include/gs_custom_kernels.hpp`](include/gs_custom_kernels.hpp) | **Host C++20** | Full `e150`/`e75` grids | `tt-metal v0.55.0` `Program`/`CreateKernel`/`CircularBufferConfig` launcher + standalone BF16 tile verifier (ASan+UBSan clean). |
+| [`kernels/compute/fused_mean_pool_l2norm_compute.cpp`](kernels/compute/fused_mean_pool_l2norm_compute.cpp) | **TRISC0/1/2** (FPU+SFPU) | `CB0`–`CB2`, `CB24`–`CB26`, `CB16` | Fused masked Mean/CLS pooling + SFPU L2 unit-normalization directly in L1 SRAM. **`min_cos = 0.999995`**, all-zero mask safe. |
+| [`include/gs_custom_kernels.hpp`](include/gs_custom_kernels.hpp) | **Host C++20** | Full `e150`/`e75` grids | `tt-metal v0.55.0` `Program`/`CreateKernel`/`CircularBufferConfig` launchers + standalone BF16 tile verifiers (ASan+UBSan clean). |
 
 ---
 
@@ -104,8 +106,8 @@ To eliminate Python/NumPy memory spikes (e.g., casting a `100K × 384` `float16`
 |---|---|---|---:|---:|---:|
 | `scripts/pgis_nmi/nmi_store.py` | [`rust/.../f16_simd.rs`](rust/crates/papergraph-nmi-core/src/f16_simd.rs), [`store.rs`](rust/crates/papergraph-nmi-core/src/store.rs) | Exact Top-K cosine (`100K × 384` `f16`, NaN-safe) | `72.16 ms` (NumPy) | **`2.24 ms`** (`34.30 GB/s`, 8T Rust) / **`2.40 ms`** (Python→Rust FFI) | **`32.2×`** / **`30.1×`** |
 | `scripts/pgis_nmi/nmi_store.py` | [`include/gs_abtt_simd.hpp`](include/gs_abtt_simd.hpp) | Exact Top-K cosine (`100K × 384` `f16`, 1T C++20) | `72.16 ms` (NumPy) | **`2.49 ms`** (`30.86 GB/s`, AVX2+F16C+FMA) | **`29.0×`** |
-| `scripts/pgis_nmi/nmi_indexer.py` | [`rust/.../abtt.rs`](rust/crates/papergraph-nmi-core/src/abtt.rs) + [`abtt_fused_l2norm_compute.cpp`](kernels/compute/abtt_fused_l2norm_compute.cpp) | ABTT PCA fit + isotropic L2 projection (`4,096 × 384`) | Python/NumPy | **`46.16 ms` fit / `46.67 ms` proj** (8T Rust) | Zero-GIL native |
-| `scripts/pgis_nmi/neural_tools.py` | [`rust/.../fusion.rs`](rust/crates/papergraph-nmi-core/src/fusion.rs) + `gs_abtt_simd.hpp` | RRF fusion, hybrid mechanism score, cross-domain diversity | Python dicts | Deterministic compiled Rust + C++20 | Zero-GIL native |
+| `scripts/pgis_nmi/nmi_indexer.py` | [`rust/.../abtt.rs`](rust/crates/papergraph-nmi-core/src/abtt.rs), [`indexer.rs`](rust/crates/papergraph-nmi-core/src/indexer.rs) + [`abtt_fused_l2norm_compute.cpp`](kernels/compute/abtt_fused_l2norm_compute.cpp) | ABTT PCA fit + L2 projection (`4,096 × 384`), 46-phrase jargon strip, UTF-8 section chunker, mechanism cards & delta diff | Python/NumPy | **`46.16 ms` fit / `46.67 ms` proj** (8T Rust) + `pgnmi chunk-md` / `strip-jargon` | Zero-GIL native |
+| `scripts/pgis_nmi/neural_tools.py` | [`rust/.../fusion.rs`](rust/crates/papergraph-nmi-core/src/fusion.rs), [`graph.rs`](rust/crates/papergraph-nmi-core/src/graph.rs) + `gs_abtt_simd.hpp` | RRF fusion, hybrid mechanism score, cross-domain diversity, citation-hop novelty & novel `f16` analogy mining | Python dicts | Deterministic compiled Rust + C++20 + C-ABI `pgnmi_token_jaccard` | Zero-GIL native |
 | `scripts/eval_phase6_discovery.py` | [`fusion.rs`](rust/crates/papergraph-nmi-core/src/fusion.rs) + `pgnmi eval-auc` | Exact Mann-Whitney U ROC-AUC & separation | Python loop | Native Rust + C-ABI `pgnmi_eval_roc_auc` | Native |
 | `scripts/pgis_nmi/nmi_coprocessor.py` | [`rust/.../coprocessor.rs`](rust/crates/papergraph-nmi-core/src/coprocessor.rs) + `pgnmi health` | Auth HTTP/1.1 client, Base64 codec, circuit breaker | `urllib` | Zero-dep `TcpStream` client (`492 KB` binary) | Live `HTTP 200` |
 | `scripts/pgis_nmi/nmi_sync_watchdog.py` | [`rust/.../watchdog.rs`](rust/crates/papergraph-nmi-core/src/watchdog.rs) + `pgnmi watchdog-eval` | AER > 0 / Thermal `75°C`/`85°C` / Corpus drift alerts | Python CLI | Native binary (`0` interpreter startup tax) | Instant |
@@ -208,8 +210,9 @@ cargo build --release --workspace
 ### 2. Build & Verify the C++20 Custom Grayskull Kernel & SIMD Suite
 
 ```bash
-# Portable standalone C++20 AVX2/F16C/FMA verification (no tt-metal SDK needed)
+# Portable standalone C++20 AVX2/F16C/FMA verification & ASan+UBSan adversarial fuzz suite
 make kernels-bench
+make test-adversarial
 
 # Full tt-metal v0.55.0 Grayskull linked build (on Tenstorrent host with TT_METAL_HOME set)
 make kernels-bench-tt
@@ -252,11 +255,11 @@ curl -s -X POST http://127.0.0.1:8889/embed \
 
 ## Security & Adversarial Hardening
 
-Every host and network boundary was audited (see [`docs/papergraph-nmi_spinoza_1797985506_adversarial_audit.md`](docs/papergraph-nmi_spinoza_1797985506_adversarial_audit.md)):
-- **Filesystem & Mmap Safety:** Non-symlink `lstat`/`symlink_metadata` enforcement, `4 GiB` hard slab cap (`MAX_MMAP_BYTES`), dimension bounds (`<= 16,384`), and atomic temp-file + `fsync` + `rename` writes.
-- **Numerical Integrity:** Explicit `NaN` / `±Inf` row sanitization before Top-K heap insertion (verified by poisoned-row regression tests in Rust, C++20, and Python FFI).
-- **Network & Auth:** Bearer token authentication on coprocessor & PGIS endpoints, fail-closed TLS verification in watchdog sync, backoff circuit breaker, and `PGIS_READONLY` write gating.
-- **Hardware Integrity:** `0` PCIe AER errors across all Phase I–VI silicon runs and live production indexing; ASan + UBSan verified across C++20 SIMD/kernel suites.
+Every host, kernel, and network boundary was audited across two dedicated red-team & bug-sweep passes (see [`docs/ADVERSARIAL_AUDIT_V2.md`](docs/ADVERSARIAL_AUDIT_V2.md) and [`docs/papergraph-nmi_spinoza_1797985506_adversarial_audit.md`](docs/papergraph-nmi_spinoza_1797985506_adversarial_audit.md)):
+- **10/10 v2.1.0 Adversarial Findings Remediated:** Fixed IEEE-754 `f32_to_f16` mantissa carry overflow (`1.999999f → 2.0f`), SafeTensors `uint64` header wraparound & OOB tensor offsets, `cb_scaler` BF16 `0x3F80` circular-buffer deadlock in custom Grayskull kernels, concurrent `b64_decode` data race, HTTP `Transfer-Encoding` request smuggling, atomic signal fd handling, Rust CRLF header injection, `O_EXCL` concurrent atomic slab writes, and UTF-8 overlong/16 KB boundary truncation.
+- **Filesystem & Mmap Safety:** Non-symlink `lstat`/`symlink_metadata` enforcement, `O_NOFOLLOW` lock file, `4 GiB` hard slab cap (`MAX_MMAP_BYTES`), dimension bounds (`<= 16,384`), and atomic temp-file + `fsync` + `rename` writes.
+- **Numerical Integrity:** Explicit `NaN` / `±Inf` row sanitization before Top-K heap insertion (verified by poisoned-row & 50,000-sample fuzz regression tests in Rust, C++20 ASan+UBSan, and Python FFI).
+- **Network & Hardware Integrity:** Bearer token auth, fail-closed TLS, backoff circuit breaker, `PGIS_READONLY` write gating, and **`0` PCIe AER errors** across all live Dual Grayskull runs.
 
 ---
 
@@ -299,8 +302,9 @@ papergraph-nmi/
 3. [**Phase I Precision-Aware Hardware Benchmarks**](docs/papergraph-nmi_spinoza_1797985506_phase1_benchmarks.md)
 4. [**4-Model Grayskull Pareto & BF16/Ensemble Ablation**](docs/papergraph-nmi_spinoza_1797985506_model_pareto.md)
 5. [**Phase VI Scientific Discovery Evaluation**](docs/papergraph-nmi_spinoza_1797985506_phase6_evaluation.md)
-6. [**Adversarial Security & Correctness Audit**](docs/papergraph-nmi_spinoza_1797985506_adversarial_audit.md)
-7. [**Executive Session Report & Operations Runbook**](docs/papergraph-nmi_spinoza_1797985506_session_report.md)
+6. [**v2.1.0 Adversarial Security, Concurrency & Bug Sweep Report (10/10 Fixed)**](docs/ADVERSARIAL_AUDIT_V2.md)
+7. [**Phase VI Adversarial Security & Correctness Audit**](docs/papergraph-nmi_spinoza_1797985506_adversarial_audit.md)
+8. [**Executive Session Report & Operations Runbook**](docs/papergraph-nmi_spinoza_1797985506_session_report.md)
 
 ---
 

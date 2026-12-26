@@ -1,0 +1,31 @@
+# Adversarial Security, Concurrency & Numerical Bug Sweep Report (`v2.1.0`)
+
+**Date:** 2026-12-26  
+**Scope:** Full forensic audit across C++20 coprocessor (`src/gs_nmi_coprocessor.cpp`, `include/gs_*.hpp`), custom Tenstorrent Grayskull RISC-V Tensix kernels (`kernels/`), zero-dependency Rust workspace (`rust/crates/*`), and Python C-ABI bridge (`scripts/pgis_nmi/native_bridge.py`).  
+**Outcome:** **10/10 real findings remediated**, locked down with automated Rust + C++20 ASan/UBSan + 50,000-sample fuzz regression tests (`tests/test_adversarial_cpp.cpp`, `rust/crates/papergraph-nmi-core/src/lib.rs`).
+
+---
+
+## Findings & Remediation Ledger
+
+| ID | Severity | Component | Root Cause Discovered | Fix Implemented & Verification |
+|---|---|---|---|---|
+| **ADV-01** | **Critical** | `src/gs_nmi_coprocessor.cpp` (`f32_to_f16`) | Rounding carry `((mant + 0x1000u) >> 13)` was combined with `(exp << 10)` via bitwise OR instead of propagating carry into `exp`. Any float near `2^k` for odd `k` (e.g. `1.999999f`) silently corrupted by **2×** (`2.0f → 1.0f`), and `65520.0f` leaked `+Inf` past the finite clamp. | Propagated carry cleanly (`half_mant == 0x0400u` → `half_mant = 0; ++exp;`, finite clamp `0x7BFFu`) + subnormal rounding. Verified via 50,000-sample fuzz sweep + `1.999999f → 2.0f` assertion in Rust & C++20. |
+| **ADV-02** | **Critical** | `include/gs_safetensors.hpp` (`SafeTensorsFile::open`, `UmdProcessLock`, `load_bert_config`) | (1) `8 + hlen > fsize_` wraps 64-bit unsigned integer for crafted `hlen = 0xFFFFFFFFFFFFFFFCULL` causing OOB heap/mmap read; (2) per-tensor `off_begin`/`off_end` were never bounds-checked against `data_bytes` or 4-byte F32 alignment; (3) `hidden_size / num_attention_heads` divided by zero if `num_attention_heads == 0`; (4) `/tmp/grayskull_tt_metal_umd.lock` opened without `O_NOFOLLOW`. | Added overflow-safe `hlen > fsize_ - 8` + `64 MiB` header cap, strict `off_begin <= off_end <= data_bytes` + F32 alignment checks, `memcpy`-safe `f32_vec`, zero-head guard, and `O_NOFOLLOW | 0600` on lock file. |
+| **ADV-03** | **High** | `kernels/dataflow/reader_abtt_l2norm.cpp` ↔ `abtt_fused_l2norm_compute.cpp` | Compute kernel executed `cb_wait_front(cb_scaler, 1)` on `CBIndex::c_3`, while the NCRISC reader did not populate `CBIndex::c_3` with a `1.0f` BF16 tile — causing a **live-silicon circular buffer deadlock** when dispatched on Grayskull! | Updated `reader_abtt_l2norm.cpp` + `gs_custom_kernels.hpp` (`compile_args` 4th CB) to initialize all 1,024 BF16 elements of `cb_scaler` to `0x3F80` (`1.0f`) once at kernel start. |
+| **ADV-04** | **High** | `src/gs_nmi_coprocessor.cpp` (`b64_decode`) | Unsynchronized lazy-init `static int8_t T[256]; static bool init` raced across up to 64 concurrent HTTP client threads (C++ UB data race), and silently skipped invalid non-Base64 characters. | Replaced with compile-time `constexpr std::array<int8_t, 256> B64_DEC_TABLE` and strict `b64_decode_checked()` rejecting malformed bytes or non-trailing `=` padding with `HTTP 400`. |
+| **ADV-05** | **High** | `src/gs_nmi_coprocessor.cpp` (`read_http_request`) | Missing `Transfer-Encoding` rejection left a potential RFC 9112 CL.TE/TE.CL HTTP request-smuggling surface; empty `method`/`path` lines were not explicitly rejected. | Hard-rejected any `Transfer-Encoding` header and empty request-line tokens. |
+| **ADV-06** | **High** | `src/gs_nmi_coprocessor.cpp` (`handle_sig`) | Plain non-atomic `g_listen_fd` mutated from asynchronous signal handler risked double-`close()` race with `main()`. | Converted `g_listen_fd` to `std::atomic<int>` using `exchange(-1)` ownership transfer. |
+| **ADV-07** | **Medium** | `rust/.../coprocessor.rs` (`CoprocessorClient`) | Raw interpolation of `host`/`token`/`path` into HTTP/1.1 request headers permitted CRLF (`\r\n`) header injection; Base64 decoder accepted non-trailing `=` padding. | Added `contains_crlf_or_ctrl()` validation on URL, host, path, and bearer token + strict Base64 trailing-padding verification (tested in `adversarial_crlf_injection_and_malformed_base64_rejected`). |
+| **ADV-08** | **Medium** | `rust/.../store.rs` (`write_atomic`, `load_file`) | Predictable `.{pid}.tmp` filename collided when multiple threads in the same process wrote atomically to the same slab path; `count * dim` lacked `checked_mul`. | Added monotonic `AtomicU64` sequence + `OpenOptions::create_new(true)` (`O_EXCL`) + error cleanup + `checked_mul` guards (verified by 8-thread concurrent write stress test + Unix symlink rejection test). |
+| **ADV-09** | **Medium** | `include/gs_wordpiece.hpp` (`next_utf8`, `encode_one`) | `text.substr(0, 16384)` could slice mid-UTF-8 codepoint, and `next_utf8()` did not validate continuation bytes `(c & 0xC0) == 0x80` or reject overlong encodings, allowing malformed lead bytes to swallow valid trailing ASCII tokens. | Enforced UTF-8 codepoint-boundary truncation at 16 KB and strict continuation/overlong validation in `next_utf8()` (verified under ASan+UBSan in `tests/test_adversarial_cpp.cpp`). |
+| **ADV-10** | **Medium** | `rust/crates/pgnmi-cli/src/main.rs` (`chunk-md`) | Byte-slice preview `&body[..body.len().min(120)]` could panic at runtime when slicing across a multi-byte UTF-8 mathematical symbol (`Σ`, `β`, `→`). | Replaced with UTF-8 char-safe `body.chars().take(120).collect()`. |
+
+---
+
+## Verification Summary (`v2.1.0`)
+
+- **Rust Unit & Adversarial Regression Suite (`cargo test --workspace`):** `8/8 PASS` (`0.03s`), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings on both Rust `1.93` and GitHub CI Rust `1.101`).
+- **C++20 Adversarial Security & Fuzz Suite (`make test-adversarial`, ASan + UBSan):** `4/4 PASS` (`0` memory/UB faults, `50,000` f16 fuzz vectors, `min_cos = 0.999995` on fused Mean/CLS pool + SFPU L2-norm kernel).
+- **C++20 Custom Grayskull Kernels (`make kernels-bench` + `make kernels-bench-tt`):** `5/5 PASS` standalone and `tt-metal v0.55.0` linked; hardened `src/gs_nmi_coprocessor.cpp` compile-checked against `tt-metal v0.55.0` without disturbing live `papergraph-nmi-coprocessor.service`.
+- **Python → Rust C-ABI FFI (`scripts/pgis_nmi/native_bridge.py`):** `30.0×` speedup (`2.34 ms` vs `70.20 ms` NumPy on `100K × 384`), NaN poison blocked, ABTT + AUROC + Jargon-Strip + Token-Jaccard FFI parity PASS.
