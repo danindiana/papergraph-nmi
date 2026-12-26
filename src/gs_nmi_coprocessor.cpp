@@ -7,6 +7,8 @@
 //   POST /embed       - dual-card async batched transformer embeddings (B=32 L1)
 //   POST /similarity  - on-device Grayskull Q @ K^T top-k candidate retrieval
 //   POST /project     - on-device Grayskull dimensionality/domain-debiasing proj
+//   POST /rabitq_topk - 392-RV32I 1-bit RaBitQ Hamming Top-16 retrieval (32x comp)
+//   POST /ppr_diffuse - Fused L1 4-hop Citation-Graph PPR diffusion + L2-norm
 // ============================================================================
 #include "gs_bert_encoder.hpp"
 
@@ -180,6 +182,8 @@ class DualCardCoprocessor {
     std::atomic<uint64_t> e75_passages_{0};
     std::atomic<uint64_t> total_sim_calls_{0};
     std::atomic<uint64_t> total_proj_calls_{0};
+    std::atomic<uint64_t> total_rabitq_calls_{0};
+    std::atomic<uint64_t> total_ppr_calls_{0};
     std::atomic<uint64_t> total_compute_us_{0};
 
     void worker_loop(int card_id, GrayskullBertEncoder* enc) {
@@ -401,6 +405,24 @@ public:
         return enc0_.project_embeddings(X, N, D_in, P, D_out, norm, dev_ms);
     }
 
+    std::vector<uint32_t> rabitq_topk(
+        const float* Q, uint32_t M, const float* K, uint32_t N,
+        uint32_t* workers_used_out, double* dev_ms)
+    {
+        total_rabitq_calls_.fetch_add(1);
+        auto q_packed = pgnmi::kernels::rabitq_pack_corpus_384(Q, M);
+        auto k_packed = pgnmi::kernels::rabitq_pack_corpus_384(K, N);
+        return enc0_.rabitq_hamming_topk(q_packed.data(), M, k_packed.data(), N, workers_used_out, dev_ms);
+    }
+
+    std::vector<float> ppr_diffuse(
+        const float* A, const float* H0, uint32_t num_clusters, uint32_t D,
+        uint32_t num_hops, float alpha, double* dev_ms)
+    {
+        total_ppr_calls_.fetch_add(1);
+        return enc0_.ppr_graph_diffuse(A, H0, num_clusters, D, num_hops, alpha, dev_ms);
+    }
+
     nlohmann::json telemetry_json() {
         auto t0 = read_card_telemetry(0);
         auto t1 = read_card_telemetry(1);
@@ -429,6 +451,8 @@ public:
                 {"e75_passages", e75_passages_.load()},
                 {"similarity_calls", total_sim_calls_.load()},
                 {"projection_calls", total_proj_calls_.load()},
+                {"rabitq_calls", total_rabitq_calls_.load()},
+                {"ppr_diffuse_calls", total_ppr_calls_.load()},
                 {"avg_card_passages_per_sec", comp_s > 1e-6 ? (static_cast<double>(tp) / comp_s * 2.0) : 0.0},
             }},
             {"cards", nlohmann::json::array({
@@ -747,6 +771,91 @@ static void handle_client(int cfd, DualCardCoprocessor* coproc, const std::strin
             auto out = coproc->project(xf, N, D_in, pf, D_out, l2n, &dev_ms);
             send_json(cfd, 200, "OK", {
                 {"rows", N}, {"d_out", D_out}, {"device_ms", dev_ms},
+                {"embeddings_b64", b64_encode(reinterpret_cast<const uint8_t*>(out.data()), out.size() * sizeof(float))},
+            });
+        } else if (method == "POST" && path == "/rabitq_topk") {
+            auto req = nlohmann::json::parse(body);
+            int64_t m_raw = req.at("q_rows").get<int64_t>();
+            int64_t n_raw = req.at("k_rows").get<int64_t>();
+            int64_t d_raw = req.value("dim", int64_t{384});
+            int64_t tk_raw = req.value("top_k", int64_t{16});
+            if (m_raw <= 0 || m_raw > static_cast<int64_t>(pgnmi::kernels::RABITQ_MAX_QUERIES) ||
+                n_raw <= 0 || n_raw > 262144 || d_raw != 384 || tk_raw <= 0) {
+                send_json(cfd, 400, "Bad Request", {{"error", "Invalid dimensions: q_rows in [1..64], k_rows in [1..262144], dim==384, top_k>0"}});
+                return;
+            }
+            const uint32_t M = static_cast<uint32_t>(m_raw);
+            const uint32_t N = static_cast<uint32_t>(n_raw);
+            const uint32_t top_k = std::min<uint32_t>(static_cast<uint32_t>(tk_raw), std::min<uint32_t>(pgnmi::kernels::RABITQ_TOPK_K, N));
+            std::vector<uint8_t> qb, kb;
+            if (!b64_decode_checked(req.at("queries_f32_b64").get<std::string>(), qb) ||
+                !b64_decode_checked(req.at("keys_f32_b64").get<std::string>(), kb)) {
+                send_json(cfd, 400, "Bad Request", {{"error", "Malformed Base64 payload"}});
+                return;
+            }
+            if (qb.size() != static_cast<size_t>(M) * 384u * 4u || kb.size() != static_cast<size_t>(N) * 384u * 4u) {
+                send_json(cfd, 400, "Bad Request", {{"error", "Buffer size mismatch"}});
+                return;
+            }
+            const float* qf = reinterpret_cast<const float*>(qb.data());
+            const float* kf = reinterpret_cast<const float*>(kb.data());
+            if (!all_finite_f32(qf, static_cast<size_t>(M) * 384u) || !all_finite_f32(kf, static_cast<size_t>(N) * 384u)) {
+                send_json(cfd, 400, "Bad Request", {{"error", "Non-finite (NaN/Inf) float values rejected"}});
+                return;
+            }
+            uint32_t workers_used = 0;
+            double dev_ms = 0.0;
+            auto packed_topk = coproc->rabitq_topk(qf, M, kf, N, &workers_used, &dev_ms);
+            nlohmann::json results = nlohmann::json::array();
+            for (uint32_t r = 0; r < M; ++r) {
+                nlohmann::json hits = nlohmann::json::array();
+                for (uint32_t k = 0; k < top_k; ++k) {
+                    uint32_t pk = packed_topk[static_cast<size_t>(r) * pgnmi::kernels::RABITQ_TOPK_K + k];
+                    if (pk == pgnmi::kernels::RABITQ_SENTINEL) break;
+                    auto h = pgnmi::kernels::rabitq_unpack_hit(pk);
+                    hits.push_back({{"index", h.doc_id}, {"hamming_dist", h.hamming_dist}, {"est_cosine", h.est_cosine}});
+                }
+                results.push_back(std::move(hits));
+            }
+            send_json(cfd, 200, "OK", {
+                {"q_rows", M}, {"k_rows", N}, {"dim", 384}, {"top_k", top_k},
+                {"rv32_workers", workers_used}, {"device_ms", dev_ms}, {"results", std::move(results)},
+            });
+        } else if (method == "POST" && path == "/ppr_diffuse") {
+            auto req = nlohmann::json::parse(body);
+            int64_t c_raw = req.at("clusters").get<int64_t>();
+            int64_t d_raw = req.value("dim", int64_t{384});
+            int64_t h_raw = req.value("num_hops", int64_t{4});
+            double  a_raw = req.value("alpha", 0.20);
+            if (c_raw <= 0 || c_raw > 1024 || d_raw <= 0 || d_raw > 512 || (d_raw % 128) != 0 ||
+                h_raw <= 0 || h_raw > 16 || !std::isfinite(a_raw) || a_raw <= 0.0 || a_raw >= 1.0) {
+                send_json(cfd, 400, "Bad Request", {{"error", "Invalid PPR parameters: clusters in [1..1024], dim in {128,256,384,512}, hops in [1..16], alpha in (0,1)"}});
+                return;
+            }
+            const uint32_t C = static_cast<uint32_t>(c_raw);
+            const uint32_t D = static_cast<uint32_t>(d_raw);
+            const uint32_t H = static_cast<uint32_t>(h_raw);
+            std::vector<uint8_t> ab, hb;
+            if (!b64_decode_checked(req.at("adj_f32_b64").get<std::string>(), ab) ||
+                !b64_decode_checked(req.at("embeddings_f32_b64").get<std::string>(), hb)) {
+                send_json(cfd, 400, "Bad Request", {{"error", "Malformed Base64 payload"}});
+                return;
+            }
+            if (ab.size() != static_cast<size_t>(C) * 32u * 32u * 4u || hb.size() != static_cast<size_t>(C) * 32u * D * 4u) {
+                send_json(cfd, 400, "Bad Request", {{"error", "Buffer size mismatch"}});
+                return;
+            }
+            const float* af = reinterpret_cast<const float*>(ab.data());
+            const float* hf = reinterpret_cast<const float*>(hb.data());
+            if (!all_finite_f32(af, static_cast<size_t>(C) * 1024u) || !all_finite_f32(hf, static_cast<size_t>(C) * 32u * D)) {
+                send_json(cfd, 400, "Bad Request", {{"error", "Non-finite (NaN/Inf) float values rejected"}});
+                return;
+            }
+            double dev_ms = 0.0;
+            auto out = coproc->ppr_diffuse(af, hf, C, D, H, static_cast<float>(a_raw), &dev_ms);
+            send_json(cfd, 200, "OK", {
+                {"clusters", C}, {"nodes", C * 32u}, {"dim", D}, {"num_hops", H}, {"alpha", a_raw},
+                {"device_ms", dev_ms},
                 {"embeddings_b64", b64_encode(reinterpret_cast<const uint8_t*>(out.data()), out.size() * sizeof(float))},
             });
         } else {

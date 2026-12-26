@@ -788,6 +788,129 @@ public:
         }
         return out;
     }
+
+    // Kernel #4 (LIVE): 1-Bit RaBitQ Hamming Top-16 on BRISC+NCRISC RV32I cores (216c e150 / 176c e75)
+    std::vector<uint32_t> rabitq_hamming_topk(
+        const uint32_t* queries_packed,
+        uint32_t Q,
+        const uint32_t* corpus_packed,
+        uint32_t N,
+        uint32_t* workers_used_out = nullptr,
+        double* device_ms_out = nullptr)
+    {
+        const uint32_t q_clamped = std::min(Q, pgnmi::kernels::RABITQ_MAX_QUERIES);
+        if (q_clamped == 0u || N == 0u) {
+            if (workers_used_out) *workers_used_out = 0u;
+            if (device_ms_out) *device_ms_out = 0.0;
+            return {};
+        }
+#if defined(PGNMI_WITH_TT_METAL) && PGNMI_WITH_TT_METAL
+        const std::string kroot = resolve_kernel_root();
+        if (!kroot.empty() && std::filesystem::exists(kroot + "/dataflow/rabitq_hamming_topk_rv32.cpp")) {
+            std::lock_guard<std::mutex> lk(dev_mtx_);
+            const uint32_t num_pages = (N + pgnmi::kernels::RABITQ_DOCS_PER_PAGE - 1u) / pgnmi::kernels::RABITQ_DOCS_PER_PAGE;
+            const uint32_t page_b = pgnmi::kernels::RABITQ_PAGE_BYTES;
+            auto grid = dev_->compute_with_storage_grid_size();
+            const uint32_t max_w = std::min(num_pages, static_cast<uint32_t>(grid.x * grid.y * 2u));
+
+            // Query buffer is always 1 page (up to 32 queries * 64B = 2048B <= 4096B)
+            std::vector<uint32_t> q_page(page_b / 4u, 0u);
+            std::memcpy(q_page.data(), queries_packed, static_cast<size_t>(q_clamped) * pgnmi::kernels::RABITQ_WORDS_PER_DOC * 4u);
+
+            auto q_buf = CreateBuffer(InterleavedBufferConfig{dev_, page_b, page_b, BufferType::DRAM});
+            auto c_buf = CreateBuffer(InterleavedBufferConfig{dev_, static_cast<uint64_t>(num_pages) * page_b, page_b, BufferType::DRAM});
+            auto o_buf = CreateBuffer(InterleavedBufferConfig{dev_, static_cast<uint64_t>(max_w) * page_b, page_b, BufferType::DRAM});
+
+            auto& cq = dev_->command_queue();
+            EnqueueWriteBuffer(cq, q_buf, q_page.data(), false);
+            EnqueueWriteBuffer(cq, c_buf, corpus_packed, false);
+            Finish(cq);
+
+            auto handle = pgnmi::kernels::build_rabitq_hamming_program(
+                dev_, q_buf.get(), c_buf.get(), o_buf.get(), q_clamped, num_pages, N, kroot);
+            if (workers_used_out) *workers_used_out = handle.active_workers;
+
+            auto t0 = Clock::now();
+            EnqueueProgram(cq, handle.program, false);
+            Finish(cq);
+            if (device_ms_out) *device_ms_out = ms_since(t0);
+
+            std::vector<uint32_t> worker_pages(static_cast<size_t>(handle.active_workers) * (page_b / 4u), 0u);
+            EnqueueReadBuffer(cq, o_buf, worker_pages.data(), true);
+            return pgnmi::kernels::rabitq_merge_worker_topk(worker_pages.data(), handle.active_workers, q_clamped);
+        }
+#endif
+        if (workers_used_out) *workers_used_out = 1u;
+        auto t0 = Clock::now();
+        auto res = pgnmi::kernels::rabitq_hamming_topk_cpu_ref(queries_packed, q_clamped, corpus_packed, N);
+        if (device_ms_out) *device_ms_out = ms_since(t0);
+        return res;
+    }
+
+    // Kernel #5 (LIVE): Single-Pass Fused L1 4-Hop Citation-Graph PPR Diffusion + L2-Norm
+    std::vector<float> ppr_graph_diffuse(
+        const float* A_clusters,
+        const float* H0_clusters,
+        uint32_t num_clusters,
+        uint32_t D,
+        uint32_t num_hops = 4u,
+        float alpha = 0.20f,
+        double* device_ms_out = nullptr)
+    {
+        if (num_clusters == 0u || D == 0u) {
+            if (device_ms_out) *device_ms_out = 0.0;
+            return {};
+        }
+#if defined(PGNMI_WITH_TT_METAL) && PGNMI_WITH_TT_METAL
+        const std::string kroot = resolve_kernel_root();
+        const uint32_t Kt = D / 32u;
+        if (!kroot.empty() && (D % 32u) == 0u && Kt >= 4u && (Kt % 4u) == 0u && Kt <= 16u &&
+            std::filesystem::exists(kroot + "/compute/graph_ppr_diffuse_compute.cpp")) {
+            std::lock_guard<std::mutex> lk(dev_mtx_);
+            const uint32_t rows = num_clusters * 32u;
+            std::vector<bfloat16> a_bf16(static_cast<size_t>(rows) * 32u);
+            std::vector<bfloat16> h_bf16(static_cast<size_t>(rows) * D);
+            for (size_t i = 0; i < a_bf16.size(); ++i) a_bf16[i] = bfloat16(A_clusters[i]);
+            for (size_t i = 0; i < h_bf16.size(); ++i) h_bf16[i] = bfloat16(H0_clusters[i]);
+
+            Tensor a_t = Tensor::from_vector(
+                std::move(a_bf16),
+                TensorSpec(ttnn::SimpleShape({1, 1, rows, 32u}),
+                           TensorLayout(DataType::BFLOAT16, PageConfig(Layout::ROW_MAJOR), MemoryConfig{})))
+                .to(Layout::TILE).to(dev_, ttnn::DRAM_MEMORY_CONFIG);
+            Tensor h_t = Tensor::from_vector(
+                std::move(h_bf16),
+                TensorSpec(ttnn::SimpleShape({1, 1, rows, D}),
+                           TensorLayout(DataType::BFLOAT16, PageConfig(Layout::ROW_MAJOR), MemoryConfig{})))
+                .to(Layout::TILE).to(dev_, ttnn::DRAM_MEMORY_CONFIG);
+            Tensor out_t = Tensor::from_vector(
+                std::vector<bfloat16>(static_cast<size_t>(rows) * D, bfloat16(0.0f)),
+                TensorSpec(ttnn::SimpleShape({1, 1, rows, D}),
+                           TensorLayout(DataType::BFLOAT16, PageConfig(Layout::TILE), ttnn::DRAM_MEMORY_CONFIG)))
+                .to(dev_, ttnn::DRAM_MEMORY_CONFIG);
+
+            auto t0 = Clock::now();
+            Program prog = pgnmi::kernels::build_graph_ppr_diffuse_program(
+                dev_, a_t.buffer(), h_t.buffer(), out_t.buffer(),
+                num_clusters, Kt, num_hops, alpha, 1e-10f, kroot);
+            EnqueueProgram(dev_->command_queue(), prog, false);
+            Tensor out_rm = ttnn::untilize(out_t, ttnn::DRAM_MEMORY_CONFIG);
+            tt::tt_metal::Finish(dev_->command_queue());
+            if (device_ms_out) *device_ms_out = ms_since(t0);
+
+            auto raw = out_rm.cpu().to_vector<bfloat16>();
+            a_t.deallocate(true); h_t.deallocate(true); out_t.deallocate(true); out_rm.deallocate(true);
+
+            std::vector<float> out(raw.size());
+            for (size_t i = 0; i < raw.size(); ++i) out[i] = raw[i].to_float();
+            return out;
+        }
+#endif
+        auto t0 = Clock::now();
+        auto out = pgnmi::kernels::graph_ppr_diffuse_cpu_ref(A_clusters, H0_clusters, num_clusters, D, num_hops, alpha, 1e-10f);
+        if (device_ms_out) *device_ms_out = ms_since(t0);
+        return out;
+    }
 };
 
 } // namespace pgnmi
