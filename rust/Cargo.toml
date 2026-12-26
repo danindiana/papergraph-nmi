@@ -10,7 +10,6 @@ version = "2.0.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/danindiana/papergraph-nmi"
-authors = ["PaperGraph NMI Contributors"]
 
 [profile.release]
 opt-level = 3

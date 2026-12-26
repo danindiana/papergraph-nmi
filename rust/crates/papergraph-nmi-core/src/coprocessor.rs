@@ -202,7 +202,7 @@ pub fn base64_decode(input: &str) -> io::Result<Vec<u8>> {
         ));
     }
     let mut out = Vec::with_capacity((clean.len() / 4) * 3);
-    for chunk in clean.chunks_exact(4) {
+    for chunk in clean.as_chunks::<4>().0 {
         let v0 = val(chunk[0]).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "b64"))?;
         let v1 = val(chunk[1]).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "b64"))?;
         out.push((v0 << 2) | (v1 >> 4));

@@ -113,8 +113,8 @@ impl F16Slab {
         let mut f = File::open(path)?;
         f.read_exact(&mut raw)?;
         let mut data = Vec::with_capacity(count * dim);
-        for chunk in raw.chunks_exact(2) {
-            data.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+        for &chunk in raw.as_chunks::<2>().0 {
+            data.push(u16::from_le_bytes(chunk));
         }
         Ok(Self { count, dim, data })
     }
