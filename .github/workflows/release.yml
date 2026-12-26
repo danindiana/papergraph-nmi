@@ -24,7 +24,7 @@ jobs:
             target_label: linux-aarch64
             lib_ext: so
             build_cpp: false
-          - os: macos-14
+          - os: macos-latest
             target_label: macos-arm64
             lib_ext: dylib
             build_cpp: false
