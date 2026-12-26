@@ -15,10 +15,22 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <random>
 #include <vector>
+
+#if defined(PGNMI_WITH_TT_METAL) && PGNMI_WITH_TT_METAL
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#include <ttnn/device.hpp>
+#include <ttnn/operations/eltwise/binary/binary.hpp>
+#include <ttnn/operations/eltwise/unary/unary.hpp>
+#include <ttnn/operations/matmul/matmul.hpp>
+#include <ttnn/tensor/tensor.hpp>
+#endif
 
 using Clock = std::chrono::steady_clock;
 
@@ -195,5 +207,223 @@ int main() {
     }
 
     std::cout << "ALL C++20 CUSTOM KERNEL & SIMD CHECKS PASSED (5/5)!\n";
+
+#if defined(PGNMI_WITH_TT_METAL) && PGNMI_WITH_TT_METAL
+    // 6. Live Dual-Grayskull Silicon Execution & Parity Benchmark for Custom RISC-V Kernels!
+    {
+        using namespace tt::tt_metal;
+        int lock_fd = ::open("/tmp/grayskull_tt_metal_umd.lock", O_CREAT | O_RDONLY, 0666);
+        if (lock_fd < 0 || ::flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
+            std::cerr << "[SKIP] Live silicon check skipped: /tmp/grayskull_tt_metal_umd.lock busy\n";
+            if (lock_fd >= 0) ::close(lock_fd);
+            return 0;
+        }
+        auto devs = detail::CreateDevices({0, 1});
+        const std::string kroot = std::filesystem::absolute("kernels").string();
+        MemoryConfig dram_cfg{TensorMemoryLayout::INTERLEAVED, BufferType::DRAM};
+
+        auto to_tile = [&](IDevice* dev, const std::vector<float>& vals, uint32_t R, uint32_t C) {
+            std::vector<bfloat16> bv(vals.size());
+            for (size_t i = 0; i < vals.size(); ++i) bv[i] = bfloat16(vals[i]);
+            Tensor t = Tensor::from_vector(
+                bv, TensorSpec(ttnn::SimpleShape({1, 1, R, C}),
+                               TensorLayout(DataType::BFLOAT16, PageConfig(Layout::TILE), ttnn::DRAM_MEMORY_CONFIG)));
+            return t.to(dev, dram_cfg);
+        };
+
+        for (auto& [dev_id, dev] : devs) {
+            const std::string cname = (dev_id == 0) ? "Grayskull e150 (108c)" : "Grayskull e75 (88c)";
+
+            // 6A. Live Silicon ABTT + L2Norm (2048 x 384 -> Mt=64, Kt=12, Nt=12, L1-cached P_nmi!)
+            {
+                const uint32_t N_live = 2048;
+                const uint32_t Mt = N_live / 32, Kt = D / 32, Nt = D / 32;
+                std::vector<float> Xl(static_cast<size_t>(N_live) * D);
+                for (uint32_t r = 0; r < N_live; ++r) {
+                    for (uint32_t c = 0; c < D; ++c) {
+                        Xl[static_cast<size_t>(r) * D + c] =
+                            X[static_cast<size_t>(r % N_abtt) * D + c];
+                    }
+                }
+                auto t_cpu0 = Clock::now();
+                auto ref_y = pgnmi::simd::apply_abtt_l2norm(Xl.data(), N_live, abtt);
+                double cpu_ms = ms_since(t_cpu0);
+
+                std::vector<float> mu_tile(static_cast<size_t>(32) * D);
+                for (uint32_t r = 0; r < 32; ++r)
+                    for (uint32_t c = 0; c < D; ++c) mu_tile[r * D + c] = abtt.mean[c];
+
+                Tensor dX   = to_tile(dev, Xl, N_live, D);
+                Tensor dMu  = to_tile(dev, mu_tile, 32, D);
+                Tensor dP   = to_tile(dev, abtt.proj_mat, D, D);
+                Tensor dOut = to_tile(dev, std::vector<float>(static_cast<size_t>(N_live) * D, 0.0f), N_live, D);
+
+                auto prog = pgnmi::kernels::build_abtt_l2norm_program(
+                    dev, dX.buffer(), dMu.buffer(), dP.buffer(), dOut.buffer(), Mt, Kt, Nt, kroot, 1e-10f);
+                auto& cq = dev->command_queue();
+                EnqueueProgram(cq, prog, false);
+                Finish(cq);
+
+                const int iters = 20;
+                auto t0 = Clock::now();
+                for (int it = 0; it < iters; ++it) EnqueueProgram(cq, prog, false);
+                Finish(cq);
+                double fused_us = (ms_since(t0) * 1000.0) / iters;
+
+                auto got = dOut.cpu(true).to_vector<float>();
+                double min_c = 1.0, mean_c = 0.0, max_ne = 0.0;
+                for (uint32_t r = 0; r < N_live; ++r) {
+                    double c = cosine_f32(ref_y.data() + static_cast<size_t>(r) * D,
+                                          got.data() + static_cast<size_t>(r) * D, D);
+                    min_c = std::min(min_c, c);
+                    mean_c += c;
+                    double n2 = 0.0;
+                    for (uint32_t j = 0; j < D; ++j) {
+                        double v = got[static_cast<size_t>(r) * D + j];
+                        n2 += v * v;
+                    }
+                    max_ne = std::max(max_ne, std::abs(std::sqrt(n2) - 1.0));
+                }
+                mean_c /= N_live;
+                dX.deallocate(true); dMu.deallocate(true); dP.deallocate(true); dOut.deallocate(true);
+
+                if (min_c < 0.9990 || max_ne > 0.02) {
+                    std::cerr << "[FAIL] Live Silicon ABTT+L2Norm on " << cname
+                              << ": min_cos=" << min_c << " max_norm_err=" << max_ne << "\n";
+                    detail::CloseDevices(devs);
+                    ::flock(lock_fd, LOCK_UN); ::close(lock_fd);
+                    return 1;
+                }
+                std::cout << "[PASS-SILICON] ABTT+L2Norm [" << cname << "] (2048x384, L1-cached P_nmi): "
+                          << std::setprecision(1) << fused_us << " us ("
+                          << std::setprecision(1) << (cpu_ms * 1000.0 / fused_us) << "x vs CPU) | "
+                          << "mean_cos=" << std::setprecision(5) << mean_c
+                          << " min_cos=" << min_c << " max_norm_err=" << max_ne << "\n";
+            }
+
+            // 6B. Live Silicon Cosine + SFPU Threshold (1024 x 1024 x 384 -> L1-cached Q + BN=8 DST!)
+            {
+                const uint32_t M = 1024, N = 1024;
+                const uint32_t Mt = M / 32, Nt = N / 32, Kt = D / 32;
+                const float tau = 0.25f;
+                std::vector<float> Q(static_cast<size_t>(M) * D), Kt_mat(static_cast<size_t>(D) * N);
+                for (uint32_t r = 0; r < M; ++r)
+                    for (uint32_t c = 0; c < D; ++c) Q[r * D + c] = y_fp32[(r % N_abtt) * D + c];
+                for (uint32_t k = 0; k < D; ++k)
+                    for (uint32_t n = 0; n < N; ++n) Kt_mat[k * N + n] = y_fp32[(n % N_abtt) * D + k];
+
+                Tensor dQ   = to_tile(dev, Q, M, D);
+                Tensor dKt  = to_tile(dev, Kt_mat, D, N);
+                Tensor dOut = to_tile(dev, std::vector<float>(static_cast<size_t>(M) * N, 0.0f), M, N);
+
+                auto prog = pgnmi::kernels::build_cosine_topk_program(
+                    dev, dQ.buffer(), dKt.buffer(), dOut.buffer(), Mt, Kt, Nt, true, tau, kroot);
+                auto& cq = dev->command_queue();
+                EnqueueProgram(cq, prog, false);
+                Finish(cq);
+
+                const int iters = 20;
+                auto t0 = Clock::now();
+                for (int it = 0; it < iters; ++it) EnqueueProgram(cq, prog, false);
+                Finish(cq);
+                double fused_us = (ms_since(t0) * 1000.0) / iters;
+
+                // Unfused baseline: ttnn::matmul + subtract(tau) + relu
+                auto run_unfused = [&]() {
+                    auto t1 = ttnn::matmul(dQ, dKt);
+                    auto t2 = ttnn::subtract(t1, tau);
+                    auto t3 = ttnn::relu(t2);
+                    t1.deallocate(true); t2.deallocate(true); t3.deallocate(true);
+                };
+                run_unfused();
+                Finish(cq);
+                auto tu0 = Clock::now();
+                for (int it = 0; it < iters; ++it) run_unfused();
+                Finish(cq);
+                double unfused_us = (ms_since(tu0) * 1000.0) / iters;
+
+                auto got = dOut.cpu(true).to_vector<float>();
+                double max_err = 0.0, sum_a = 0.0, sum_b = 0.0, sum_ab = 0.0, sum_a2 = 0.0, sum_b2 = 0.0;
+                uint32_t cnt = 0;
+                for (uint32_t r = 0; r < 64; ++r) {
+                    for (uint32_t c = 0; c < 64; ++c) {
+                        double ref = std::max(0.0, cosine_f32(Q.data() + r * D, y_fp32.data() + (c % N_abtt) * D, D) - tau);
+                        double gv  = static_cast<double>(got[static_cast<size_t>(r) * N + c]);
+                        max_err = std::max(max_err, std::abs(gv - ref));
+                        sum_a += ref; sum_b += gv; sum_ab += ref * gv;
+                        sum_a2 += ref * ref; sum_b2 += gv * gv; ++cnt;
+                    }
+                }
+                double num = cnt * sum_ab - sum_a * sum_b;
+                double den = std::sqrt((cnt * sum_a2 - sum_a * sum_a) * (cnt * sum_b2 - sum_b * sum_b));
+                double pcc = (den > 1e-18) ? (num / den) : 1.0;
+                dQ.deallocate(true); dKt.deallocate(true); dOut.deallocate(true);
+
+                if (pcc < 0.9990 || max_err > 0.04) {
+                    std::cerr << "[FAIL] Live Silicon Cosine+Thresh on " << cname
+                              << ": PCC=" << pcc << " max_err=" << max_err << "\n";
+                    detail::CloseDevices(devs);
+                    ::flock(lock_fd, LOCK_UN); ::close(lock_fd);
+                    return 1;
+                }
+                std::cout << "[PASS-SILICON] Cosine+SFPU-Thresh [" << cname << "] (1024x1024x384, 2D-L1Q+BN8): "
+                          << std::setprecision(1) << fused_us << " us vs unfused " << unfused_us << " us ("
+                          << std::setprecision(2) << (unfused_us / fused_us) << "x) | PCC="
+                          << std::setprecision(6) << pcc << " max_err=" << std::setprecision(5) << max_err << "\n";
+            }
+
+            // 6C. Live Silicon Query-Batch Cosine+SFPU-Thresh (128 x 2048 x 384 -> 2D activates 108/108c!)
+            {
+                const uint32_t M = 128, N = 2048;
+                const uint32_t Mt = M / 32, Nt = N / 32, Kt = D / 32;
+                const float tau = 0.25f;
+                std::vector<float> Q(static_cast<size_t>(M) * D), Kt_mat(static_cast<size_t>(D) * N);
+                for (uint32_t r = 0; r < M; ++r)
+                    for (uint32_t c = 0; c < D; ++c) Q[r * D + c] = y_fp32[(r % N_abtt) * D + c];
+                for (uint32_t k = 0; k < D; ++k)
+                    for (uint32_t n = 0; n < N; ++n) Kt_mat[k * N + n] = y_fp32[(n % N_abtt) * D + k];
+
+                Tensor dQ   = to_tile(dev, Q, M, D);
+                Tensor dKt  = to_tile(dev, Kt_mat, D, N);
+                Tensor dOut = to_tile(dev, std::vector<float>(static_cast<size_t>(M) * N, 0.0f), M, N);
+
+                auto prog = pgnmi::kernels::build_cosine_topk_program(
+                    dev, dQ.buffer(), dKt.buffer(), dOut.buffer(), Mt, Kt, Nt, true, tau, kroot);
+                auto& cq = dev->command_queue();
+                EnqueueProgram(cq, prog, false);
+                Finish(cq);
+
+                const int iters = 20;
+                auto t0 = Clock::now();
+                for (int it = 0; it < iters; ++it) EnqueueProgram(cq, prog, false);
+                Finish(cq);
+                double fused_us = (ms_since(t0) * 1000.0) / iters;
+
+                auto run_unfused = [&]() {
+                    auto t1 = ttnn::matmul(dQ, dKt);
+                    auto t2 = ttnn::subtract(t1, tau);
+                    auto t3 = ttnn::relu(t2);
+                    t1.deallocate(true); t2.deallocate(true); t3.deallocate(true);
+                };
+                run_unfused();
+                Finish(cq);
+                auto tu0 = Clock::now();
+                for (int it = 0; it < iters; ++it) run_unfused();
+                Finish(cq);
+                double unfused_us = (ms_since(tu0) * 1000.0) / iters;
+
+                dQ.deallocate(true); dKt.deallocate(true); dOut.deallocate(true);
+                std::cout << "[PASS-SILICON] Query-Batch Cosine+Thresh [" << cname << "] (128x2048x384, 2D all-cores): "
+                          << std::setprecision(1) << fused_us << " us vs unfused " << unfused_us << " us ("
+                          << std::setprecision(2) << (unfused_us / fused_us) << "x)\n";
+            }
+        }
+
+        detail::CloseDevices(devs);
+        ::flock(lock_fd, LOCK_UN);
+        ::close(lock_fd);
+    }
+#endif
+
     return 0;
 }

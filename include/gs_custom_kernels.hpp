@@ -19,51 +19,6 @@
 #include <string>
 #include <vector>
 
-// Tile-exact Grayskull BF16 reference mirroring kernels/compute/fused_mean_pool_l2norm_compute.cpp
-inline std::vector<float> fused_mean_pool_l2norm_tile_ref(
-    const float* H_seq,
-    const uint8_t* mask,
-    uint32_t B,
-    uint32_t S,
-    uint32_t H,
-    bool cls_pooling = false,
-    float eps = 1e-10f)
-{
-    std::vector<float> out(static_cast<size_t>(B) * H, 0.0f);
-    std::vector<float> pooled(H, 0.0f);
-    for (uint32_t b = 0; b < B; ++b) {
-        uint32_t valid = 0;
-        for (uint32_t s = 0; s < S; ++s) {
-            if (mask[static_cast<size_t>(b) * S + s]) ++valid;
-        }
-        if (valid == 0) valid = 1;
-        const float inv_v = pgnmi::simd::quantize_bf16_rtn(1.0f / static_cast<float>(valid));
-        float sq_sum = 0.0f;
-        for (uint32_t h = 0; h < H; ++h) {
-            float acc = 0.0f;
-            if (cls_pooling) {
-                acc = pgnmi::simd::quantize_bf16_rtn(H_seq[(static_cast<size_t>(b) * S) * H + h]);
-            } else {
-                for (uint32_t s = 0; s < S; ++s) {
-                    if (mask[static_cast<size_t>(b) * S + s]) {
-                        const float hv = pgnmi::simd::quantize_bf16_rtn(
-                            H_seq[(static_cast<size_t>(b) * S + s) * H + h]);
-                        acc += hv * inv_v;
-                    }
-                }
-            }
-            const float pq = pgnmi::simd::quantize_bf16_rtn(acc);
-            pooled[h] = pq;
-            sq_sum += pgnmi::simd::quantize_bf16_rtn(pq * pq);
-        }
-        const float inv_n = pgnmi::simd::quantize_bf16_rtn(1.0f / std::sqrt(sq_sum + eps));
-        for (uint32_t h = 0; h < H; ++h) {
-            out[static_cast<size_t>(b) * H + h] = pgnmi::simd::quantize_bf16_rtn(pooled[h] * inv_n);
-        }
-    }
-    return out;
-}
-
 #if defined(PGNMI_WITH_TT_METAL) && PGNMI_WITH_TT_METAL
 #include <tt-metalium/bfloat16.hpp>
 #include <tt-metalium/core_coord.hpp>
@@ -234,10 +189,10 @@ inline std::vector<float> fused_mean_pool_l2norm_tile_ref(
 // Real tt-metal v0.55.0 Grayskull multicore Program factory for our custom RISC-V Tensix kernels
 inline tt::tt_metal::Program build_abtt_l2norm_program(
     tt::tt_metal::IDevice* dev,
-    const std::shared_ptr<tt::tt_metal::Buffer>& x_buf,
-    const std::shared_ptr<tt::tt_metal::Buffer>& mu_buf,
-    const std::shared_ptr<tt::tt_metal::Buffer>& p_buf,
-    const std::shared_ptr<tt::tt_metal::Buffer>& out_buf,
+    const tt::tt_metal::Buffer* x_buf,
+    const tt::tt_metal::Buffer* mu_buf,
+    const tt::tt_metal::Buffer* p_buf,
+    const tt::tt_metal::Buffer* out_buf,
     uint32_t Mt,
     uint32_t Kt,
     uint32_t Nt,
@@ -265,15 +220,19 @@ inline tt::tt_metal::Program build_abtt_l2norm_program(
         CreateCircularBuffer(program, cores, cfg);
     };
 
-    add_cb(CBIndex::c_0,  2);          // X streaming double-buffer
-    add_cb(CBIndex::c_1,  Kt);         // Persistent corpus mean mu
-    add_cb(CBIndex::c_2,  2);          // P_nmi streaming double-buffer
-    add_cb(CBIndex::c_3,  1);          // Reduction scaler tile (1.0)
-    add_cb(CBIndex::c_24, Kt);         // Centered X_c scratch
-    add_cb(CBIndex::c_25, Nt);         // Projected Y scratch
-    add_cb(CBIndex::c_26, Nt);         // Y^2 scratch
-    add_cb(CBIndex::c_27, 1);          // Inverse L2 norm column tile
-    add_cb(CBIndex::c_16, 2);          // Output double-buffer
+    // L1-resident P_nmi cache when Kt * Nt <= 256 (e.g., D=384 -> 144 tiles = 288 KB in L1!)
+    const uint32_t cache_p = (static_cast<uint64_t>(Kt) * Nt <= 256u) ? 1u : 0u;
+    const uint32_t p_cb_tiles = cache_p ? (Kt * Nt) : 8u;
+
+    // 8 contiguous CBs (CB0..CB7 — zero non-contiguous CB dispatch warnings!)
+    add_cb(CBIndex::c_0, Kt);          // X row burst
+    add_cb(CBIndex::c_1, Kt);          // Persistent corpus mean mu
+    add_cb(CBIndex::c_2, p_cb_tiles);  // Persistent P_nmi [Kt*Nt] or 8-tile stream
+    add_cb(CBIndex::c_3, 1);           // Reduction scaler tile (1.0)
+    add_cb(CBIndex::c_4, Kt);          // Centered X_c scratch
+    add_cb(CBIndex::c_5, Nt);          // Projected Y scratch
+    add_cb(CBIndex::c_6, Nt + 1u);     // Y^2 scratch -> reused for inv_norm [1]
+    add_cb(CBIndex::c_7, 8);           // Output double-buffer (2 x BLOCK=4)
 
     uint32_t eps_bits = 0;
     std::memcpy(&eps_bits, &eps, sizeof(eps_bits));
@@ -300,28 +259,31 @@ inline tt::tt_metal::Program build_abtt_l2norm_program(
         DataMovementConfig{
             .processor    = DataMovementProcessor::RISCV_0,
             .noc          = NOC::RISCV_0_default,
-            .compile_args = {uint32_t(CBIndex::c_16)},
+            .compile_args = {uint32_t(CBIndex::c_7), 4u},
+        });
+
+    // Single CreateKernel across all cores (eliminates 108x redundant TRISC JIT compilation!)
+    KernelHandle compute_id = CreateKernel(
+        program,
+        kernel_root + "/compute/abtt_fused_l2norm_compute.cpp",
+        cores,
+        ComputeConfig{
+            .math_fidelity    = MathFidelity::HiFi4,
+            .fp32_dest_acc_en = false,
+            .math_approx_mode = false,
         });
 
     for (const auto& pt : parts) {
         CoreCoord c{pt.core_x, pt.core_y};
-        CreateKernel(
-            program,
-            kernel_root + "/compute/abtt_fused_l2norm_compute.cpp",
-            c,
-            ComputeConfig{
-                .math_fidelity    = MathFidelity::HiFi2,
-                .fp32_dest_acc_en = false,
-                .math_approx_mode = false,
-                .compile_args     = {pt.num_mt, Kt, Nt, eps_bits},
-            });
-
         SetRuntimeArgs(program, reader_id, c, {
             x_buf->address(), mu_buf->address(), p_buf->address(),
-            pt.start_mt, pt.num_mt, Kt, Nt
+            pt.start_mt, pt.num_mt, Kt, Nt, cache_p
+        });
+        SetRuntimeArgs(program, compute_id, c, {
+            pt.num_mt, Kt, Nt, eps_bits, cache_p
         });
         SetRuntimeArgs(program, writer_id, c, {
-            out_buf->address(), pt.start_mt, pt.num_mt, Nt
+            out_buf->address(), pt.start_mt, pt.num_mt, Nt, 0u, Nt
         });
     }
     return program;
@@ -330,9 +292,9 @@ inline tt::tt_metal::Program build_abtt_l2norm_program(
 // Real tt-metal v0.55.0 Grayskull multicore Program factory for fused Cosine + SFPU Threshold kernel
 inline tt::tt_metal::Program build_cosine_topk_program(
     tt::tt_metal::IDevice* dev,
-    const std::shared_ptr<tt::tt_metal::Buffer>& q_buf,
-    const std::shared_ptr<tt::tt_metal::Buffer>& kt_buf,
-    const std::shared_ptr<tt::tt_metal::Buffer>& out_buf,
+    const tt::tt_metal::Buffer* q_buf,
+    const tt::tt_metal::Buffer* kt_buf,
+    const tt::tt_metal::Buffer* out_buf,
     uint32_t Mt,
     uint32_t Kt,
     uint32_t Nt,
@@ -345,12 +307,44 @@ inline tt::tt_metal::Program build_cosine_topk_program(
 
     Program program = CreateProgram();
     const auto grid = dev->compute_with_storage_grid_size();
-    const auto parts = partition_rows_across_grid(Mt, grid.x, grid.y);
+    const uint32_t total_cores = grid.x * grid.y;
+
+    // 2D (Mt x Nt) core partitioning: when Mt < total_cores, split Nt across cores
+    // so all 96-108 cores (e150) / 64-88 cores (e75) stay saturated simultaneously!
+    struct TileWork2D {
+        uint32_t core_x, core_y;
+        uint32_t start_mt, num_mt;
+        uint32_t start_nt, num_nt;
+    };
+    std::vector<TileWork2D> work;
+    if (Mt > 0 && Nt > 0 && total_cores > 0) {
+        if (Mt < total_cores) {
+            const uint32_t n_splits = std::min(Nt, std::max(1u, total_cores / Mt));
+            const uint32_t base_n   = Nt / n_splits;
+            const uint32_t rem_n    = Nt % n_splits;
+            uint32_t cidx = 0;
+            for (uint32_t mt = 0; mt < Mt; ++mt) {
+                uint32_t cur_n = 0;
+                for (uint32_t s = 0; s < n_splits && cur_n < Nt; ++s) {
+                    const uint32_t take_n = base_n + (s < rem_n ? 1u : 0u);
+                    if (take_n == 0) break;
+                    work.push_back({static_cast<uint32_t>(cidx % grid.x), static_cast<uint32_t>(cidx / grid.x), mt, 1u, cur_n, take_n});
+                    cur_n += take_n;
+                    ++cidx;
+                }
+            }
+        } else {
+            const auto parts = partition_rows_across_grid(Mt, grid.x, grid.y);
+            for (const auto& pt : parts) {
+                work.push_back({pt.core_x, pt.core_y, pt.start_mt, pt.num_mt, 0u, Nt});
+            }
+        }
+    }
 
     std::vector<CoreRange> active_ranges;
-    active_ranges.reserve(parts.size());
-    for (const auto& pt : parts) {
-        active_ranges.emplace_back(CoreCoord{pt.core_x, pt.core_y}, CoreCoord{pt.core_x, pt.core_y});
+    active_ranges.reserve(work.size());
+    for (const auto& w : work) {
+        active_ranges.emplace_back(CoreCoord{w.core_x, w.core_y}, CoreCoord{w.core_x, w.core_y});
     }
     CoreRangeSet cores(active_ranges);
 
@@ -360,9 +354,10 @@ inline tt::tt_metal::Program build_cosine_topk_program(
         cfg.set_page_size(idx, tile_bytes);
         CreateCircularBuffer(program, cores, cfg);
     };
-    add_cb(CBIndex::c_0, 2);
-    add_cb(CBIndex::c_1, 2);
-    add_cb(CBIndex::c_16, 2);
+    // 3 contiguous CBs (CB0=Q row cache [Kt], CB1=K^T stream [16], CB2=Out stream [16])
+    add_cb(CBIndex::c_0, Kt); // L1-resident Q row cache (Nt x DRAM traffic reduction!)
+    add_cb(CBIndex::c_1, 16); // Double-buffered 2 x BN=8 K^T stream
+    add_cb(CBIndex::c_2, 16); // Double-buffered 2 x BN=8 output stream
 
     float neg_tau = -tau;
     uint32_t neg_tau_bits = 0;
@@ -385,26 +380,30 @@ inline tt::tt_metal::Program build_cosine_topk_program(
         DataMovementConfig{
             .processor    = DataMovementProcessor::RISCV_0,
             .noc          = NOC::RISCV_0_default,
-            .compile_args = {uint32_t(CBIndex::c_16)},
+            .compile_args = {uint32_t(CBIndex::c_2), 8u},
         });
 
-    for (const auto& pt : parts) {
-        CoreCoord c{pt.core_x, pt.core_y};
-        CreateKernel(
-            program,
-            kernel_root + "/compute/cosine_topk_score_compute.cpp",
-            c,
-            ComputeConfig{
-                .math_fidelity    = MathFidelity::HiFi2,
-                .fp32_dest_acc_en = false,
-                .math_approx_mode = false,
-                .compile_args     = {pt.num_mt, Kt, Nt, apply_thresh ? 1u : 0u, neg_tau_bits},
-            });
+    // Single CreateKernel across all cores (eliminates 108x redundant TRISC JIT compilation!)
+    KernelHandle compute_id = CreateKernel(
+        program,
+        kernel_root + "/compute/cosine_topk_score_compute.cpp",
+        cores,
+        ComputeConfig{
+            .math_fidelity    = MathFidelity::HiFi4,
+            .fp32_dest_acc_en = false,
+            .math_approx_mode = false,
+        });
+
+    for (const auto& w : work) {
+        CoreCoord c{w.core_x, w.core_y};
         SetRuntimeArgs(program, reader_id, c, {
-            q_buf->address(), kt_buf->address(), pt.start_mt, pt.num_mt, Kt, Nt
+            q_buf->address(), kt_buf->address(), w.start_mt, w.num_mt, Kt, Nt, w.start_nt, w.num_nt
+        });
+        SetRuntimeArgs(program, compute_id, c, {
+            w.num_mt, Kt, w.num_nt, apply_thresh ? 1u : 0u, neg_tau_bits
         });
         SetRuntimeArgs(program, writer_id, c, {
-            out_buf->address(), pt.start_mt, pt.num_mt, Nt
+            out_buf->address(), w.start_mt, w.num_mt, Nt, w.start_nt, w.num_nt
         });
     }
     return program;
