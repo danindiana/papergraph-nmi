@@ -1,0 +1,132 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" width="1200" height="640" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d0a18"/>
+      <stop offset="100%" stop-color="#140f24"/>
+    </linearGradient>
+    <linearGradient id="purpleCard" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22173d"/>
+      <stop offset="100%" stop-color="#171029"/>
+    </linearGradient>
+    <linearGradient id="cyanGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#00e5ff"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="accentPurple" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#a855f7"/>
+      <stop offset="100%" stop-color="#6d28d9"/>
+    </linearGradient>
+    <linearGradient id="emeraldGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="coralGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#fb7185"/>
+      <stop offset="100%" stop-color="#f43f5e"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#00e5ff"/>
+    </marker>
+    <marker id="arrowPurple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#c084fc"/>
+    </marker>
+    <marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="640" rx="18" fill="url(#bgGrad)"/>
+  <rect x="1.5" y="1.5" width="1197" height="637" rx="16.5" fill="none" stroke="#3b2663" stroke-width="1.5"/>
+
+  <rect x="28" y="22" width="164" height="26" rx="13" fill="#2e1a52" stroke="#8b5cf6" stroke-width="1"/>
+  <text x="110" y="39" text-anchor="middle" fill="#ddd6fe" font-size="11.5" font-weight="700" font-family="JetBrains Mono, monospace">PARETO & ABLATION</text>
+  <text x="208" y="40" fill="#f8fafc" font-size="22" font-weight="700">Grayskull Encoder Pareto Frontier & Precision Ablation (4 Models + Hardware TCO)</text>
+  <text x="28" y="68" fill="#a78bfa" font-size="13">Why bge-small-en-v1.5 @ bfp8_hifi2 dominates accuracy/energy, and how bf16_hifi2 rescues bge-base's cone</text>
+  <line x1="28" y1="82" x2="1172" y2="82" stroke="#2d1f4d" stroke-width="1.2"/>
+
+  <rect x="28" y="102" width="568" height="482" rx="14" fill="url(#purpleCard)" stroke="#a855f7" stroke-width="1.5"/>
+  <text x="48" y="130" fill="#e9d5ff" font-size="15" font-weight="700">Accuracy vs. Throughput Pareto Frontier (Dual Grayskull)</text>
+  <text x="48" y="149" fill="#94a3b8" font-size="11.5" font-family="JetBrains Mono, monospace">46 Ground-Truth PGIS Discovery Pairs · seq_len=128 · 0 AER</text>
+
+  <!-- Plot axes -->
+  <line x1="94" y1="518" x2="564" y2="518" stroke="#475569" stroke-width="1.5"/>
+  <line x1="94" y1="184" x2="94" y2="518" stroke="#475569" stroke-width="1.5"/>
+  <line x1="94" y1="501" x2="564" y2="501" stroke="#261b42" stroke-width="1"/>
+  <text x="86" y="505" text-anchor="end" fill="#94a3b8" font-size="10.5" font-family="JetBrains Mono, monospace">0.60</text>
+  <line x1="94" y1="416" x2="564" y2="416" stroke="#261b42" stroke-width="1"/>
+  <text x="86" y="420" text-anchor="end" fill="#94a3b8" font-size="10.5" font-family="JetBrains Mono, monospace">0.70</text>
+  <line x1="94" y1="330" x2="564" y2="330" stroke="#261b42" stroke-width="1"/>
+  <text x="86" y="334" text-anchor="end" fill="#94a3b8" font-size="10.5" font-family="JetBrains Mono, monospace">0.80</text>
+  <line x1="94" y1="244" x2="564" y2="244" stroke="#261b42" stroke-width="1"/>
+  <text x="86" y="248" text-anchor="end" fill="#94a3b8" font-size="10.5" font-family="JetBrains Mono, monospace">0.90</text>
+  <line x1="94" y1="201" x2="564" y2="201" stroke="#261b42" stroke-width="1"/>
+  <text x="86" y="205" text-anchor="end" fill="#94a3b8" font-size="10.5" font-family="JetBrains Mono, monospace">0.95</text>
+  <line x1="146" y1="184" x2="146" y2="518" stroke="#261b42" stroke-width="1"/>
+  <text x="146" y="538" text-anchor="middle" fill="#94a3b8" font-size="10.5" font-family="JetBrains Mono, monospace">1000</text>
+  <line x1="278" y1="184" x2="278" y2="518" stroke="#261b42" stroke-width="1"/>
+  <text x="278" y="538" text-anchor="middle" fill="#94a3b8" font-size="10.5" font-family="JetBrains Mono, monospace">2000</text>
+  <line x1="410" y1="184" x2="410" y2="518" stroke="#261b42" stroke-width="1"/>
+  <text x="410" y="538" text-anchor="middle" fill="#94a3b8" font-size="10.5" font-family="JetBrains Mono, monospace">3000</text>
+  <line x1="542" y1="184" x2="542" y2="518" stroke="#261b42" stroke-width="1"/>
+  <text x="542" y="538" text-anchor="middle" fill="#94a3b8" font-size="10.5" font-family="JetBrains Mono, monospace">4000</text>
+
+  <text x="330" y="564" text-anchor="middle" fill="#cbd5e1" font-size="11.5">Dual Grayskull Throughput (passages / sec)</text>
+  <text x="44" y="352" text-anchor="middle" fill="#cbd5e1" font-size="11.5" transform="rotate(-90 44 352)">ABTT Distinct-Pair AUROC</text>
+  <line x1="362" y1="231" x2="505" y2="284" stroke="#34d399" stroke-width="2" stroke-dasharray="6 4"/>
+  <line x1="166" y1="448" x2="154" y2="360" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrowAmber)"/>
+  <text x="180" y="408" fill="#fbbf24" font-size="10.5" font-weight="700" font-family="JetBrains Mono, monospace">+12.5 pts (BF16 rescue)</text>
+  <circle cx="362" cy="231" r="10" fill="#34d399" stroke="#0b0914" stroke-width="2"/>
+  <text x="348" y="213" fill="#34d399" font-size="11" font-weight="700" font-family="JetBrains Mono, monospace">bge-small (bfp8_hifi2) ★</text>
+  <circle cx="505" cy="284" r="9" fill="#00e5ff" stroke="#0b0914" stroke-width="2"/>
+  <text x="431" y="314" fill="#00e5ff" font-size="11" font-weight="700" font-family="JetBrains Mono, monospace">all-MiniLM-L6-v2 (bfp8)</text>
+  <circle cx="352" cy="293" r="8" fill="#c084fc" stroke="#0b0914" stroke-width="2"/>
+  <text x="256" y="315" fill="#c084fc" font-size="11" font-weight="700" font-family="JetBrains Mono, monospace">e5-small-v2 (bfp8)</text>
+  <circle cx="154" cy="350" r="8" fill="#38bdf8" stroke="#0b0914" stroke-width="2"/>
+  <text x="166" y="340" fill="#38bdf8" font-size="11" font-weight="700" font-family="JetBrains Mono, monospace">bge-base (bf16_hifi2)</text>
+  <circle cx="166" cy="458" r="8" fill="#fb7185" stroke="#0b0914" stroke-width="2"/>
+  <text x="178" y="462" fill="#fb7185" font-size="11" font-weight="700" font-family="JetBrains Mono, monospace">bge-base (bfp8_hifi2)</text>
+
+  <rect x="622" y="102" width="550" height="264" rx="14" fill="url(#purpleCard)" stroke="#00e5ff" stroke-width="1.5"/>
+  <text x="642" y="130" fill="#00e5ff" font-size="15" font-weight="700">Cross-Hardware Energy Efficiency (bge-small / MiniLM)</text>
+  <text x="642" y="149" fill="#94a3b8" font-size="11.5" font-family="JetBrains Mono, monospace">Energy per 1,000 embeddings (lower is better)</text>
+
+  <text x="642" y="182" fill="#f8fafc" font-size="11.5" font-weight="600">Dual Grayskull (MiniLM)</text>
+  <rect x="642" y="188" width="280" height="14" rx="4" fill="#0f0a1d"/>
+  <rect x="642" y="188" width="29" height="14" rx="4" fill="#34d399"/>
+  <text x="936" y="200" fill="#34d399" font-size="10.8" font-weight="700" font-family="JetBrains Mono, monospace">4,130 pass/s · 23.1 mJ/emb</text>
+
+  <text x="642" y="227" fill="#f8fafc" font-size="11.5" font-weight="600">Dual Grayskull (BGE-s)</text>
+  <rect x="642" y="233" width="280" height="14" rx="4" fill="#0f0a1d"/>
+  <rect x="642" y="233" width="49" height="14" rx="4" fill="#00e5ff"/>
+  <text x="936" y="245" fill="#00e5ff" font-size="10.8" font-weight="700" font-family="JetBrains Mono, monospace">2,814 pass/s · 38.8 mJ/emb</text>
+
+  <text x="642" y="272" fill="#f8fafc" font-size="11.5" font-weight="600">NVIDIA RTX 3080 (FP16)</text>
+  <rect x="642" y="278" width="280" height="14" rx="4" fill="#0f0a1d"/>
+  <rect x="642" y="278" width="112" height="14" rx="4" fill="#c084fc"/>
+  <text x="936" y="290" fill="#c084fc" font-size="10.8" font-weight="700" font-family="JetBrains Mono, monospace">2,784 pass/s · 88.7 mJ/emb (2.28x)</text>
+
+  <text x="642" y="317" fill="#f8fafc" font-size="11.5" font-weight="600">Ryzen 9 5950X CPU (16c)</text>
+  <rect x="642" y="323" width="280" height="14" rx="4" fill="#0f0a1d"/>
+  <rect x="642" y="323" width="273" height="14" rx="4" fill="#fb7185"/>
+  <text x="936" y="335" fill="#fb7185" font-size="10.8" font-weight="700" font-family="JetBrains Mono, monospace">42 pass/s · 67x slower</text>
+
+  <rect x="622" y="384" width="550" height="200" rx="14" fill="url(#purpleCard)" stroke="#34d399" stroke-width="1.5"/>
+  <text x="642" y="412" fill="#34d399" font-size="15" font-weight="700">Precision &amp; Late-Fusion Ablation Findings</text>
+  <rect x="640" y="428" width="514" height="44" rx="8" fill="#100b1e" stroke="#34d399"/>
+  <text x="654" y="447" fill="#34d399" font-size="11.5" font-weight="700">1. Production Winner: bge-small-en-v1.5 @ bfp8_hifi2</text>
+  <text x="654" y="464" fill="#cbd5e1" font-size="10.8">0.9147 AUROC, +0.3145 sep, 322 MB f16 slab, 167 s full 440K reindex.</text>
+
+  <rect x="640" y="480" width="514" height="44" rx="8" fill="#100b1e" stroke="#fbbf24"/>
+  <text x="654" y="499" fill="#fbbf24" font-size="11.5" font-weight="700">2. Root Cause Proven: BFP8 FFN Collapses bge-base Cone</text>
+  <text x="654" y="516" fill="#cbd5e1" font-size="10.8">Switching FFN to bf16_hifi2 restores sep 13x (+0.025 -> +0.327, 0.7765 AUROC).</text>
+
+  <rect x="640" y="532" width="514" height="40" rx="8" fill="#100b1e" stroke="#a855f7"/>
+  <text x="654" y="550" fill="#c084fc" font-size="11.5" font-weight="700">3. Late Fusion (0.70 BGE + 0.30 MiniLM) = 0.9013 AUROC</text>
+  <text x="654" y="565" fill="#cbd5e1" font-size="10.5">Single-model bge-small-en-v1.5 still leads at half the compute &amp; memory.</text>
+
+  <line x1="28" y1="600" x2="1172" y2="600" stroke="#2d1f4d" stroke-width="1"/>
+  <text x="28" y="622" fill="#94a3b8" font-size="11.5" font-family="JetBrains Mono, monospace">Source benchmarks: benchmarks/model_pareto_grayskull.json & benchmarks/precision_ensemble_ablation.json</text>
+  <text x="1172" y="622" text-anchor="end" fill="#c084fc" font-size="11.5" font-weight="600" font-family="JetBrains Mono, monospace">github.com/danindiana/papergraph-nmi</text>
+</svg>

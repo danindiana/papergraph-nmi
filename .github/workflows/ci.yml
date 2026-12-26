@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  rust-core-and-cli:
+    name: Rust Core, Clippy & CLI
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Run workspace unit tests
+        run: cargo test --workspace --verbose
+      - name: Strict Clippy lint check
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Build release binary and C-ABI shared library
+        run: cargo build --release --workspace
+      - name: Smoke-test pgnmi CLI benchmarks & watchdog
+        run: |
+          ./target/release/pgnmi bench-simd --rows 10000 --dim 384 --threads 2
+          ./target/release/pgnmi bench-abtt --rows 512 --dim 384 --threads 2
+          ./target/release/pgnmi eval-auc --pos 0.91,0.85,0.80 --neg 0.42,0.55,0.61
+          ./target/release/pgnmi watchdog-eval --temp 54.0 --aer 0 --unindexed 5 --threshold 25
+
+  cpp20-kernels-and-simd:
+    name: C++20 Custom Kernel Parity & ASan/UBSan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build & run C++20 custom-kernel verifier (O3)
+        run: |
+          mkdir -p bin
+          g++ -std=c++20 -O3 -mavx2 -mf16c -mfma -Wall -Wextra -Iinclude \
+            -o bin/bench_custom_kernels src/bench_custom_kernels.cpp -lm
+          ./bin/bench_custom_kernels
+      - name: Build & run ASan + UBSan memory-safety pass
+        run: |
+          g++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -mavx2 -mf16c -mfma -Wall -Wextra -Iinclude \
+            -o bin/bench_custom_kernels_asan src/bench_custom_kernels.cpp -lm
+          ./bin/bench_custom_kernels_asan
+
+  python-ffi-bridge:
+    name: Python -> Rust C-ABI FFI Bridge
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install NumPy
+        run: pip install numpy
+      - name: Build Rust cdylib & verify Python ctypes FFI parity
+        run: |
+          (cd rust && cargo build --release -p papergraph-nmi-core)
+          python3 scripts/pgis_nmi/native_bridge.py
+      - name: Syntax-check Python modules
+        run: python3 -m py_compile scripts/generate_diagrams.py scripts/pgis_nmi/native_bridge.py scripts/pgis_nmi/nmi_store.py scripts/pgis_nmi/nmi_coprocessor.py scripts/pgis_nmi/nmi_sync_watchdog.py

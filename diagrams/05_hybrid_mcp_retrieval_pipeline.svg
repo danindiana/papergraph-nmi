@@ -1,0 +1,153 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" width="1200" height="640" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d0a18"/>
+      <stop offset="100%" stop-color="#140f24"/>
+    </linearGradient>
+    <linearGradient id="purpleCard" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22173d"/>
+      <stop offset="100%" stop-color="#171029"/>
+    </linearGradient>
+    <linearGradient id="cyanGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#00e5ff"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="accentPurple" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#a855f7"/>
+      <stop offset="100%" stop-color="#6d28d9"/>
+    </linearGradient>
+    <linearGradient id="emeraldGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="coralGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#fb7185"/>
+      <stop offset="100%" stop-color="#f43f5e"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#00e5ff"/>
+    </marker>
+    <marker id="arrowPurple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#c084fc"/>
+    </marker>
+    <marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="640" rx="18" fill="url(#bgGrad)"/>
+  <rect x="1.5" y="1.5" width="1197" height="637" rx="16.5" fill="none" stroke="#3b2663" stroke-width="1.5"/>
+
+  <rect x="28" y="22" width="164" height="26" rx="13" fill="#2e1a52" stroke="#8b5cf6" stroke-width="1"/>
+  <text x="110" y="39" text-anchor="middle" fill="#ddd6fe" font-size="11.5" font-weight="700" font-family="JetBrains Mono, monospace">MCP WORKFLOW</text>
+  <text x="208" y="40" fill="#f8fafc" font-size="22" font-weight="700">End-to-End Hybrid Neural-Symbolic PGIS MCP Workflow (25 Live Tools)</text>
+  <text x="28" y="68" fill="#a78bfa" font-size="13">Cross-host architecture separating Grayskull neural compute (spinoza) from Neo4j + Rust mmap slabs (worlock)</text>
+  <line x1="28" y1="82" x2="1172" y2="82" stroke="#2d1f4d" stroke-width="1.2"/>
+
+  <!-- Client / Agents -->
+  <rect x="28" y="106" width="220" height="466" rx="14" fill="url(#purpleCard)" stroke="#c084fc" stroke-width="1.5"/>
+  <text x="46" y="134" fill="#e9d5ff" font-size="14.5" font-weight="700">AI Clients &amp; TUI</text>
+  <text x="46" y="153" fill="#94a3b8" font-size="11" font-family="JetBrains Mono, monospace">JSON-RPC 2.0 / REST</text>
+
+  <rect x="44" y="176" width="188" height="74" rx="9" fill="#100b1e" stroke="#8b5cf6"/>
+  <text x="58" y="200" fill="#f8fafc" font-size="12" font-weight="700">MCP Discovery Agents</text>
+  <text x="58" y="220" fill="#cbd5e1" font-size="10.8">Claude / Antigravity /</text>
+  <text x="58" y="236" fill="#cbd5e1" font-size="10.8">Autonomous Research</text>
+
+  <rect x="44" y="270" width="188" height="84" rx="9" fill="#100b1e" stroke="#00e5ff"/>
+  <text x="58" y="294" fill="#00e5ff" font-size="12" font-weight="700">paper-wizard (Rust TUI)</text>
+  <text x="58" y="314" fill="#cbd5e1" font-size="10.8">Ratatui Neural NMI Tab</text>
+  <text x="58" y="332" fill="#94a3b8" font-size="10.2" font-family="JetBrains Mono, monospace">neural_nmi.rs + hwmon</text>
+
+  <rect x="44" y="374" width="188" height="84" rx="9" fill="#100b1e" stroke="#34d399"/>
+  <text x="58" y="398" fill="#34d399" font-size="12" font-weight="700">pgnmi Rust CLI</text>
+  <text x="58" y="418" fill="#cbd5e1" font-size="10.8">Watchdog, health, SIMD</text>
+  <text x="58" y="436" fill="#94a3b8" font-size="10.5" font-family="JetBrains Mono, monospace">systemd delta sync timer</text>
+
+  <rect x="44" y="478" width="188" height="74" rx="9" fill="#17102a" stroke="#fbbf24"/>
+  <text x="58" y="502" fill="#fbbf24" font-size="11.5" font-weight="700">Security Controls</text>
+  <text x="58" y="522" fill="#cbd5e1" font-size="10.5">Bearer auth · Fail-closed TLS</text>
+  <text x="58" y="538" fill="#cbd5e1" font-size="10.5">PGIS_READONLY write gate</text>
+
+  <!-- worlock Host -->
+  <rect x="292" y="106" width="490" height="466" rx="14" fill="url(#purpleCard)" stroke="#38bdf8" stroke-width="1.6"/>
+  <text x="312" y="134" fill="#38bdf8" font-size="15" font-weight="700">worlock (192.168.1.85) · PGIS MCP Server :8787</text>
+  <text x="312" y="153" fill="#94a3b8" font-size="10.5" font-family="JetBrains Mono, monospace">pgis.service (501 MiB RSS · 69/69 pytest · RTX GPUs 100% free)</text>
+
+  <rect x="312" y="174" width="218" height="122" rx="10" fill="#100b1e" stroke="#00e5ff"/>
+  <text x="326" y="198" fill="#00e5ff" font-size="12.5" font-weight="700">7 Neural MCP Tools</text>
+  <text x="326" y="218" fill="#e2e8f0" font-size="10.6" font-family="JetBrains Mono, monospace">neural_search</text>
+  <text x="326" y="234" fill="#e2e8f0" font-size="10.6" font-family="JetBrains Mono, monospace">mechanism_similarity</text>
+  <text x="326" y="250" fill="#e2e8f0" font-size="10.6" font-family="JetBrains Mono, monospace">cross_domain_search</text>
+  <text x="326" y="266" fill="#e2e8f0" font-size="10.6" font-family="JetBrains Mono, monospace">counterevidence_search</text>
+  <text x="326" y="282" fill="#e2e8f0" font-size="10.6" font-family="JetBrains Mono, monospace">composition_candidates +2</text>
+
+  <rect x="546" y="174" width="218" height="122" rx="10" fill="#100b1e" stroke="#a855f7"/>
+  <text x="560" y="198" fill="#c084fc" font-size="12.5" font-weight="700">18 Symbolic MCP Tools</text>
+  <text x="560" y="218" fill="#e2e8f0" font-size="10.6" font-family="JetBrains Mono, monospace">search_papers / concepts</text>
+  <text x="560" y="234" fill="#e2e8f0" font-size="10.6" font-family="JetBrains Mono, monospace">find_equivalences</text>
+  <text x="560" y="250" fill="#e2e8f0" font-size="10.6" font-family="JetBrains Mono, monospace">find_compositions</text>
+  <text x="560" y="266" fill="#e2e8f0" font-size="10.6" font-family="JetBrains Mono, monospace">evaluate_mechanism_pair</text>
+  <text x="560" y="282" fill="#e2e8f0" font-size="10.6" font-family="JetBrains Mono, monospace">get_provenance +13</text>
+
+  <rect x="312" y="314" width="452" height="74" rx="10" fill="#17102a" stroke="#34d399"/>
+  <text x="328" y="338" fill="#34d399" font-size="13" font-weight="700">Hybrid Fusion Engine (Rust AVX2/F16C + RRF + Epistemic Filter)</text>
+  <text x="328" y="358" fill="#cbd5e1" font-size="11">Combines 60% ABTT NMI + 40% Mechanism + Invariant Jaccard + Neo4j</text>
+  <text x="328" y="376" fill="#94a3b8" font-size="10.2" font-family="JetBrains Mono, monospace">2.24 ms Top-K (100K f16) · strict target-discipline diversity</text>
+
+  <rect x="312" y="406" width="218" height="146" rx="10" fill="#100b1e" stroke="#fb7185"/>
+  <text x="326" y="430" fill="#fb7185" font-size="12.5" font-weight="700">NVMe Float16 Slabs</text>
+  <text x="326" y="452" fill="#f8fafc" font-size="12" font-weight="700" font-family="JetBrains Mono, monospace">439,667 vectors</text>
+  <text x="326" y="472" fill="#cbd5e1" font-size="11">7 primary + 2 aux slabs</text>
+  <text x="326" y="490" fill="#cbd5e1" font-size="11">622.5 MB mmap f16</text>
+  <text x="326" y="508" fill="#cbd5e1" font-size="11">SQLite RO metadata</text>
+  <text x="326" y="528" fill="#34d399" font-size="10.5" font-family="JetBrains Mono, monospace">Atomic tmp+fsync+rename</text>
+
+  <rect x="546" y="406" width="218" height="146" rx="10" fill="#100b1e" stroke="#fbbf24"/>
+  <text x="560" y="430" fill="#fbbf24" font-size="12.5" font-weight="700">Neo4j + SQLite Corpus</text>
+  <text x="560" y="452" fill="#f8fafc" font-size="12" font-weight="700" font-family="JetBrains Mono, monospace">49,150 papers</text>
+  <text x="560" y="472" fill="#cbd5e1" font-size="11">681,541 graph nodes</text>
+  <text x="560" y="490" fill="#cbd5e1" font-size="11">13.19M relationships</text>
+  <text x="560" y="508" fill="#cbd5e1" font-size="11">1,512 FormalMechanisms</text>
+  <text x="560" y="528" fill="#fbbf24" font-size="10.5" font-family="JetBrains Mono, monospace">COMPOSES_WITH / LIMITS</text>
+
+  <!-- spinoza Host -->
+  <rect x="836" y="106" width="336" height="466" rx="14" fill="url(#purpleCard)" stroke="#a855f7" stroke-width="1.8"/>
+  <text x="856" y="134" fill="#c084fc" font-size="15" font-weight="700">spinoza (192.168.1.204)</text>
+  <text x="856" y="153" fill="#94a3b8" font-size="11" font-family="JetBrains Mono, monospace">Dual Grayskull Coprocessor :8889</text>
+
+  <rect x="854" y="176" width="300" height="114" rx="10" fill="#100b1e" stroke="#00e5ff"/>
+  <text x="868" y="200" fill="#00e5ff" font-size="12.5" font-weight="700">POST /embed (3.9 ms LAN p50)</text>
+  <text x="868" y="220" fill="#e2e8f0" font-size="11">bge-small-en-v1.5 (bfp8_hifi2)</text>
+  <text x="868" y="240" fill="#34d399" font-size="11.5" font-weight="700" font-family="JetBrains Mono, monospace">2,750 - 2,814 pass/s bulk</text>
+  <text x="868" y="260" fill="#cbd5e1" font-size="10.8" font-family="JetBrains Mono, monospace">e150 (108c) + e75 (88c)</text>
+  <text x="868" y="278" fill="#94a3b8" font-size="10.5">Binary f16_b64 / f32_b64 wire</text>
+
+  <rect x="854" y="308" width="300" height="114" rx="10" fill="#100b1e" stroke="#34d399"/>
+  <text x="868" y="332" fill="#34d399" font-size="12.5" font-weight="700">POST /project &amp; /similarity</text>
+  <text x="868" y="352" fill="#e2e8f0" font-size="11">On-chip ABTT X @ P_nmi (2.81 ms)</text>
+  <text x="868" y="372" fill="#e2e8f0" font-size="11">All-pairs Q @ K^T analogy mining</text>
+  <text x="868" y="392" fill="#cbd5e1" font-size="10.8" font-family="JetBrains Mono, monospace">Custom TRISC + SFPU kernels</text>
+  <text x="868" y="410" fill="#94a3b8" font-size="10.5">Zero GPU contention on worlock</text>
+
+  <rect x="854" y="440" width="300" height="112" rx="10" fill="#100b1e" stroke="#fbbf24"/>
+  <text x="868" y="464" fill="#fbbf24" font-size="12.5" font-weight="700">GET /health &amp; /telemetry</text>
+  <text x="868" y="484" fill="#cbd5e1" font-size="11">Live hwmon temps, power (W),</text>
+  <text x="868" y="502" fill="#cbd5e1" font-size="11">AICLK, PCIe AER error counters</text>
+  <text x="868" y="524" fill="#34d399" font-size="11" font-weight="700" font-family="JetBrains Mono, monospace">Verified AER = 0 across all runs</text>
+  <text x="868" y="542" fill="#94a3b8" font-size="10.5">Backoff circuit breaker in client</text>
+
+  <!-- Network Arrows -->
+  <line x1="248" y1="240" x2="288" y2="240" stroke="#c084fc" stroke-width="2.4" marker-end="url(#arrowPurple)"/>
+  <line x1="288" y1="350" x2="252" y2="350" stroke="#00e5ff" stroke-width="2.4" marker-end="url(#arrowCyan)"/>
+  <line x1="782" y1="240" x2="832" y2="240" stroke="#00e5ff" stroke-width="2.4" marker-end="url(#arrowCyan)"/>
+  <line x1="832" y1="350" x2="786" y2="350" stroke="#34d399" stroke-width="2.4" marker-end="url(#arrowEmerald)"/>
+  <text x="809" y="216" text-anchor="middle" fill="#00e5ff" font-size="10.5" font-weight="700" font-family="JetBrains Mono, monospace">0.2 ms</text>
+  <text x="809" y="229" text-anchor="middle" fill="#94a3b8" font-size="9.5" font-family="JetBrains Mono, monospace">LAN</text>
+
+  <line x1="28" y1="600" x2="1172" y2="600" stroke="#2d1f4d" stroke-width="1"/>
+  <text x="28" y="622" fill="#94a3b8" font-size="11.5" font-family="JetBrains Mono, monospace">Production deployment: worlock pgis.service (25 MCP tools) <-> spinoza papergraph-nmi-coprocessor.service</text>
+  <text x="1172" y="622" text-anchor="end" fill="#c084fc" font-size="11.5" font-weight="600" font-family="JetBrains Mono, monospace">github.com/danindiana/papergraph-nmi</text>
+</svg>

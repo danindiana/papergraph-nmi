@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" width="1200" height="640" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d0a18"/>
+      <stop offset="100%" stop-color="#140f24"/>
+    </linearGradient>
+    <linearGradient id="purpleCard" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22173d"/>
+      <stop offset="100%" stop-color="#171029"/>
+    </linearGradient>
+    <linearGradient id="cyanGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#00e5ff"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="accentPurple" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#a855f7"/>
+      <stop offset="100%" stop-color="#6d28d9"/>
+    </linearGradient>
+    <linearGradient id="emeraldGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="coralGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#fb7185"/>
+      <stop offset="100%" stop-color="#f43f5e"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#00e5ff"/>
+    </marker>
+    <marker id="arrowPurple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#c084fc"/>
+    </marker>
+    <marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="640" rx="18" fill="url(#bgGrad)"/>
+  <rect x="1.5" y="1.5" width="1197" height="637" rx="16.5" fill="none" stroke="#3b2663" stroke-width="1.5"/>
+
+  <rect x="28" y="22" width="164" height="26" rx="13" fill="#2e1a52" stroke="#8b5cf6" stroke-width="1"/>
+  <text x="110" y="39" text-anchor="middle" fill="#ddd6fe" font-size="11.5" font-weight="700" font-family="JetBrains Mono, monospace">CUSTOM KERNELS</text>
+  <text x="208" y="40" fill="#f8fafc" font-size="22" font-weight="700">Custom Bare-Metal Grayskull RISC-V Tensix Kernel: Fused ABTT + L2-Norm</text>
+  <text x="28" y="68" fill="#a78bfa" font-size="13">Zero host round-trip inside a single Tensix core: NCRISC Reader -> TRISC Matrix/SFPU Compute -> BRISC Writer</text>
+  <line x1="28" y1="82" x2="1172" y2="82" stroke="#2d1f4d" stroke-width="1.2"/>
+
+  <!-- NCRISC Reader -->
+  <rect x="28" y="106" width="286" height="466" rx="14" fill="url(#purpleCard)" stroke="#38bdf8" stroke-width="1.6"/>
+  <text x="48" y="136" fill="#38bdf8" font-size="15" font-weight="700">1. NCRISC Dataflow Reader</text>
+  <text x="48" y="156" fill="#94a3b8" font-size="11" font-family="JetBrains Mono, monospace">reader_abtt_l2norm.cpp</text>
+
+  <rect x="46" y="176" width="250" height="82" rx="10" fill="#100b1e" stroke="#0284c7"/>
+  <text x="60" y="200" fill="#e2e8f0" font-size="12" font-weight="700">CBIndex::c_0 (2-Tile Double Buf)</text>
+  <text x="60" y="220" fill="#00e5ff" font-size="11" font-family="JetBrains Mono, monospace">X[mt, 0..Kt-1] (BF16 32x32)</text>
+  <text x="60" y="240" fill="#94a3b8" font-size="10.5">InterleavedAddrGenFast&lt;true&gt;</text>
+
+  <rect x="46" y="276" width="250" height="82" rx="10" fill="#100b1e" stroke="#8b5cf6"/>
+  <text x="60" y="300" fill="#e2e8f0" font-size="12" font-weight="700">CBIndex::c_1 (Persistent L1)</text>
+  <text x="60" y="320" fill="#c084fc" font-size="11" font-family="JetBrains Mono, monospace">Corpus Mean mu[0..Kt-1]</text>
+  <text x="60" y="340" fill="#94a3b8" font-size="10.5">Loaded once, reused across Mt</text>
+
+  <rect x="46" y="376" width="250" height="82" rx="10" fill="#100b1e" stroke="#fb7185"/>
+  <text x="60" y="400" fill="#e2e8f0" font-size="12" font-weight="700">CBIndex::c_2 (2-Tile Double Buf)</text>
+  <text x="60" y="420" fill="#fb7185" font-size="11" font-family="JetBrains Mono, monospace">P_nmi = I - 0.70 Q Q^T</text>
+  <text x="60" y="440" fill="#94a3b8" font-size="10.5">Column-major tile streaming</text>
+
+  <rect x="46" y="476" width="250" height="76" rx="10" fill="#17102a" stroke="#34d399"/>
+  <text x="60" y="500" fill="#34d399" font-size="11.5" font-weight="700">NoC0 Async Tile DMA</text>
+  <text x="60" y="520" fill="#cbd5e1" font-size="11" font-family="JetBrains Mono, monospace">noc_async_read_tile()</text>
+  <text x="60" y="538" fill="#94a3b8" font-size="10.5">Grid: 108c (e150) / 88c (e75)</text>
+
+  <!-- TRISC Compute Engine -->
+  <rect x="358" y="106" width="496" height="466" rx="14" fill="url(#purpleCard)" stroke="#a855f7" stroke-width="1.8"/>
+  <text x="378" y="136" fill="#e9d5ff" font-size="15.5" font-weight="700">2. TRISC0/1/2 Matrix + SFPU Compute Core</text>
+  <text x="378" y="156" fill="#94a3b8" font-size="11" font-family="JetBrains Mono, monospace">abtt_fused_l2norm_compute.cpp (L1 Scratch CB24..CB27)</text>
+
+  <rect x="378" y="176" width="456" height="62" rx="10" fill="#110b22" stroke="#38bdf8"/>
+  <text x="394" y="200" fill="#00e5ff" font-size="12.5" font-weight="700">Stage 1 · Mean-Centering (FPU Eltwise)</text>
+  <text x="394" y="222" fill="#e2e8f0" font-size="11.5" font-family="JetBrains Mono, monospace">sub_tiles(c_0, c_1) -> X_c = X - mu -> pack(c_24)</text>
+
+  <rect x="378" y="254" width="456" height="62" rx="10" fill="#110b22" stroke="#a855f7"/>
+  <text x="394" y="278" fill="#c084fc" font-size="12.5" font-weight="700">Stage 2 · ABTT Orthogonal Matmul (HiFi2 Matrix Engine)</text>
+  <text x="394" y="300" fill="#e2e8f0" font-size="11.5" font-family="JetBrains Mono, monospace">matmul_tiles(c_24, c_2) -> Y = X_c @ P_nmi -> pack(c_25)</text>
+
+  <rect x="378" y="332" width="456" height="62" rx="10" fill="#110b22" stroke="#fbbf24"/>
+  <text x="394" y="356" fill="#fbbf24" font-size="12.5" font-weight="700">Stage 3 · Row-Wise Squared Norm Reduction</text>
+  <text x="394" y="378" fill="#e2e8f0" font-size="11.5" font-family="JetBrains Mono, monospace">mul_tiles(Y,Y) -> reduce_tile&lt;SUM, REDUCE_ROW&gt; -> dst[0]</text>
+
+  <rect x="378" y="410" width="456" height="62" rx="10" fill="#110b22" stroke="#fb7185"/>
+  <text x="394" y="434" fill="#fb7185" font-size="12.5" font-weight="700">Stage 4 · SFPU Inverse L2 Norm (In-Register)</text>
+  <text x="394" y="456" fill="#e2e8f0" font-size="11.5" font-family="JetBrains Mono, monospace">add_unary_tile(eps) -> sqrt_tile() -> recip_tile() -> c_27</text>
+
+  <rect x="378" y="488" width="456" height="64" rx="10" fill="#110b22" stroke="#34d399"/>
+  <text x="394" y="512" fill="#34d399" font-size="12.5" font-weight="700">Stage 5 · Broadcast-Column Unit Scaling</text>
+  <text x="394" y="534" fill="#e2e8f0" font-size="11.5" font-family="JetBrains Mono, monospace">mul_tiles_bcast&lt;COL&gt;(c_25, c_27) -> pack(c_16)</text>
+
+  <!-- BRISC Writer -->
+  <rect x="898" y="106" width="274" height="466" rx="14" fill="url(#purpleCard)" stroke="#34d399" stroke-width="1.6"/>
+  <text x="918" y="136" fill="#34d399" font-size="15" font-weight="700">3. BRISC Writer</text>
+  <text x="918" y="156" fill="#94a3b8" font-size="11" font-family="JetBrains Mono, monospace">writer_abtt_l2norm.cpp</text>
+
+  <rect x="916" y="180" width="238" height="100" rx="10" fill="#100b1e" stroke="#10b981"/>
+  <text x="930" y="206" fill="#e2e8f0" font-size="12" font-weight="700">CBIndex::c_16 -> DRAM</text>
+  <text x="930" y="226" fill="#34d399" font-size="11" font-family="JetBrains Mono, monospace">noc_async_write_tile()</text>
+  <text x="930" y="246" fill="#cbd5e1" font-size="11">Unit-norm isotropic BF16</text>
+  <text x="930" y="264" fill="#94a3b8" font-size="10.5">tiles ready for f16 slab</text>
+
+  <rect x="916" y="304" width="238" height="114" rx="10" fill="#100b1e" stroke="#fbbf24"/>
+  <text x="930" y="328" fill="#fbbf24" font-size="12" font-weight="700">Companion Analogy Kernel</text>
+  <text x="930" y="348" fill="#e2e8f0" font-size="11" font-family="JetBrains Mono, monospace">cosine_topk_score_compute</text>
+  <text x="930" y="368" fill="#cbd5e1" font-size="11">Fuses Q @ K^T + SFPU</text>
+  <text x="930" y="386" fill="#cbd5e1" font-size="11">ReLU(S - tau) floor clamp</text>
+  <text x="930" y="404" fill="#34d399" font-size="10.5" font-family="JetBrains Mono, monospace">max_abs_err = 0.00000</text>
+
+  <rect x="916" y="440" width="238" height="112" rx="10" fill="#151026" stroke="#a855f7"/>
+  <text x="930" y="464" fill="#e9d5ff" font-size="12" font-weight="700">Verified Kernel Parity</text>
+  <text x="930" y="486" fill="#00e5ff" font-size="12" font-weight="700" font-family="JetBrains Mono, monospace">mean_cos = 0.99999</text>
+  <text x="930" y="506" fill="#34d399" font-size="11.5" font-family="JetBrains Mono, monospace">min_cos  = 0.99999</text>
+  <text x="930" y="526" fill="#cbd5e1" font-size="11" font-family="JetBrains Mono, monospace">norm_err &lt; 0.0040</text>
+  <text x="930" y="544" fill="#94a3b8" font-size="10.5">ASan+UBSan + tt-metal OK</text>
+
+  <!-- Connecting Arrows -->
+  <line x1="314" y1="215" x2="354" y2="215" stroke="#00e5ff" stroke-width="2.4" marker-end="url(#arrowCyan)"/>
+  <line x1="314" y1="315" x2="354" y2="290" stroke="#c084fc" stroke-width="2.4" marker-end="url(#arrowPurple)"/>
+  <line x1="314" y1="415" x2="354" y2="300" stroke="#fb7185" stroke-width="2.4" marker-end="url(#arrowPurple)"/>
+  <line x1="854" y1="520" x2="894" y2="240" stroke="#34d399" stroke-width="2.4" marker-end="url(#arrowEmerald)"/>
+
+  <line x1="28" y1="600" x2="1172" y2="600" stroke="#2d1f4d" stroke-width="1"/>
+  <text x="28" y="622" fill="#94a3b8" font-size="11.5" font-family="JetBrains Mono, monospace">Host launcher: include/gs_custom_kernels.hpp · Kernels: kernels/dataflow/*.cpp & kernels/compute/*.cpp</text>
+  <text x="1172" y="622" text-anchor="end" fill="#c084fc" font-size="11.5" font-weight="600" font-family="JetBrains Mono, monospace">github.com/danindiana/papergraph-nmi</text>
+</svg>

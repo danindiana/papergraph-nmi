@@ -1,0 +1,14 @@
+[package]
+name = "pgnmi-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Native Rust CLI for PaperGraph NMI: Dual Grayskull health/telemetry, AVX2/F16C SIMD benchmarks, ABTT debiasing, and hardware watchdog."
+
+[[bin]]
+name = "pgnmi"
+path = "src/main.rs"
+
+[dependencies]
+papergraph-nmi-core = { path = "../papergraph-nmi-core" }

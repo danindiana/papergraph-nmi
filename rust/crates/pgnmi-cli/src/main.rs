@@ -1,0 +1,238 @@
+//! `pgnmi` — High-performance native Rust CLI for PaperGraph NMI.
+//!
+//! Replaces Python operational scripts (`nmi_coprocessor.py`, `nmi_sync_watchdog.py`,
+//! and slab inspection/benchmarking) with a single zero-dependency binary.
+
+use papergraph_nmi::abtt::{apply_abtt_l2norm, fit_abtt};
+use papergraph_nmi::coprocessor::CoprocessorClient;
+use papergraph_nmi::f16_simd::{f32_to_f16, has_avx2_f16c_fma, l2_normalize};
+use papergraph_nmi::fusion::eval_roc_auc;
+use papergraph_nmi::store::{inspect_index_dir, search_f16_slice_topk};
+use papergraph_nmi::watchdog::{evaluate_watchdog, HardwareSnapshot, Severity};
+use std::env;
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::Instant;
+
+fn print_usage() {
+    eprintln!(
+        "pgnmi v2.0.0 — PaperGraph NMI Native Rust CLI (Dual Tenstorrent Grayskull)\n\
+         \n\
+         USAGE:\n\
+         \x20 pgnmi health [--url http://127.0.0.1:8889]\n\
+         \x20 pgnmi telemetry [--url http://127.0.0.1:8889] [--token TOKEN]\n\
+         \x20 pgnmi bench-simd [--rows 100000] [--dim 384] [--threads 8]\n\
+         \x20 pgnmi bench-abtt [--rows 4096] [--dim 384] [--threads 8]\n\
+         \x20 pgnmi eval-auc --pos 0.91,0.85,0.80 --neg 0.42,0.55,0.61\n\
+         \x20 pgnmi store-info <INDEX_DIR>\n\
+         \x20 pgnmi watchdog-eval --temp 54.0 --aer 0 --unindexed 5 --threshold 25"
+    );
+}
+
+fn arg_val(args: &[String], flag: &str) -> Option<String> {
+    args.windows(2)
+        .find(|w| w[0] == flag)
+        .map(|w| w[1].clone())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
+        print_usage();
+        return ExitCode::SUCCESS;
+    }
+
+    match args[0].as_str() {
+        "health" => {
+            let url = arg_val(&args, "--url")
+                .unwrap_or_else(|| "http://127.0.0.1:8889".to_string());
+            let token = arg_val(&args, "--token")
+                .or_else(|| env::var("PGIS_NMI_COPROCESSOR_TOKEN").ok())
+                .unwrap_or_default();
+            match CoprocessorClient::new(&url, token, 5).and_then(|c| c.health()) {
+                Ok((status, body)) => {
+                    println!("HTTP {status}: {body}");
+                    if status == 200 { ExitCode::SUCCESS } else { ExitCode::from(1) }
+                }
+                Err(e) => {
+                    eprintln!("Health check failed ({url}): {e}");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        "telemetry" => {
+            let url = arg_val(&args, "--url")
+                .unwrap_or_else(|| "http://127.0.0.1:8889".to_string());
+            let token = arg_val(&args, "--token")
+                .or_else(|| env::var("PGIS_NMI_COPROCESSOR_TOKEN").ok())
+                .unwrap_or_default();
+            match CoprocessorClient::new(&url, token, 5).and_then(|c| c.telemetry()) {
+                Ok((status, body)) => {
+                    println!("HTTP {status}: {body}");
+                    if status == 200 { ExitCode::SUCCESS } else { ExitCode::from(1) }
+                }
+                Err(e) => {
+                    eprintln!("Telemetry check failed ({url}): {e}");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        "bench-simd" => {
+            let rows: usize = arg_val(&args, "--rows")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(100_000);
+            let dim: usize = arg_val(&args, "--dim")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(384);
+            let threads: usize = arg_val(&args, "--threads")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(8);
+
+            let mut q: Vec<f32> = (0..dim).map(|i| ((i as f32) * 0.043).sin()).collect();
+            l2_normalize(&mut q);
+            let mut slab = vec![0u16; rows * dim];
+            let target = rows / 2;
+            for r in 0..rows {
+                let dst = &mut slab[r * dim..(r + 1) * dim];
+                if r == target {
+                    for c in 0..dim {
+                        dst[c] = f32_to_f16(q[c]);
+                    }
+                } else {
+                    let phase = (((r % 97) as f32) - 48.0) * 0.004;
+                    for (c, slot) in dst.iter_mut().enumerate().take(dim) {
+                        let sign = if (c & 1) == 0 { 1.0 } else { -1.0 };
+                        *slot = f32_to_f16(phase * sign);
+                    }
+                }
+            }
+
+            // Warmup
+            let _ = search_f16_slice_topk(&slab, rows, dim, &q, 10, -1.0, threads);
+            let iters = 20;
+            let t0 = Instant::now();
+            let mut hits = Vec::new();
+            for _ in 0..iters {
+                hits = search_f16_slice_topk(&slab, rows, dim, &q, 10, -1.0, threads);
+            }
+            let avg_ms = (t0.elapsed().as_secs_f64() * 1000.0) / (iters as f64);
+            let slab_bytes = (rows * dim * 2) as f64;
+            let gbps = (slab_bytes / (avg_ms * 1e-3)) / 1e9;
+            println!(
+                "Rust SIMD Top-K ({rows} x {dim} f16, threads={threads}, avx2_f16c={}): \
+                 {avg_ms:.3} ms/query ({gbps:.2} GB/s) | top1=row #{} score={:.4}",
+                has_avx2_f16c_fma(),
+                hits[0].row_idx,
+                hits[0].score
+            );
+            ExitCode::SUCCESS
+        }
+        "bench-abtt" => {
+            let rows: usize = arg_val(&args, "--rows")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(4_096);
+            let dim: usize = arg_val(&args, "--dim")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(384);
+            let threads: usize = arg_val(&args, "--threads")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(8);
+
+            let mut x = vec![0.0f32; rows * dim];
+            for r in 0..rows {
+                for c in 0..dim {
+                    let cone = if (c & 1) == 0 { 2.0 } else { -1.5 };
+                    x[r * dim + c] = cone + (((r * 13 + c * 7) as f32) * 0.05).sin() * 0.35;
+                }
+            }
+            let t_fit = Instant::now();
+            let model = fit_abtt(&x, rows, dim, 2, 0.70, 20);
+            let fit_ms = t_fit.elapsed().as_secs_f64() * 1000.0;
+            let t_proj = Instant::now();
+            let y = apply_abtt_l2norm(&x, rows, &model, threads);
+            let proj_ms = t_proj.elapsed().as_secs_f64() * 1000.0;
+            let n0: f32 = y[0..dim].iter().map(|v| v * v).sum::<f32>().sqrt();
+            println!(
+                "Rust ABTT ({rows} x {dim}, pcs=2, alpha=0.70, threads={threads}): \
+                 fit={fit_ms:.2} ms | proj+L2={proj_ms:.2} ms | row0_norm={n0:.5}"
+            );
+            ExitCode::SUCCESS
+        }
+        "eval-auc" => {
+            let parse_list = |flag: &str| -> Vec<f64> {
+                arg_val(&args, flag)
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter_map(|s| s.trim().parse::<f64>().ok())
+                    .collect()
+            };
+            let pos = parse_list("--pos");
+            let neg = parse_list("--neg");
+            let r = eval_roc_auc(&pos, &neg);
+            println!(
+                "AUROC={:.4} | mean_pos={:.4} (n={}) | mean_neg={:.4} (n={}) | separation={:+.4}",
+                r.auroc, r.mean_pos, r.n_pos, r.mean_neg, r.n_neg, r.separation
+            );
+            ExitCode::SUCCESS
+        }
+        "store-info" => {
+            let dir = args.get(1).map(|s| s.as_str()).unwrap_or(".");
+            let summary = inspect_index_dir(Path::new(dir));
+            if summary.is_empty() {
+                println!("No NMI float16 slabs found in {dir}");
+            } else {
+                let mut total_rows = 0u64;
+                let mut total_mb = 0.0f64;
+                for s in &summary {
+                    let mb = ((s.vec_bytes + s.meta_bytes) as f64) / (1024.0 * 1024.0);
+                    total_rows += s.est_rows_384d;
+                    total_mb += mb;
+                    println!(
+                        "{:<18} rows_384d={:>8}  vec_mb={:>7.2}  meta_mb={:>6.2}",
+                        s.space,
+                        s.est_rows_384d,
+                        (s.vec_bytes as f64) / (1024.0 * 1024.0),
+                        (s.meta_bytes as f64) / (1024.0 * 1024.0),
+                    );
+                }
+                println!("TOTAL: {total_rows} vectors ({total_mb:.2} MiB)");
+            }
+            ExitCode::SUCCESS
+        }
+        "watchdog-eval" => {
+            let temp: f32 = arg_val(&args, "--temp").and_then(|v| v.parse().ok()).unwrap_or(52.0);
+            let aer: u64 = arg_val(&args, "--aer").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let unindexed: u64 = arg_val(&args, "--unindexed").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let threshold: u64 = arg_val(&args, "--threshold").and_then(|v| v.parse().ok()).unwrap_or(25);
+            let verdict = evaluate_watchdog(&HardwareSnapshot {
+                coproc_reachable: true,
+                max_temp_c: temp,
+                total_aer_errors: aer,
+                combined_power_w: 98.0,
+                unindexed_papers: unindexed,
+                missing_spaces: 0,
+                drift_threshold: threshold,
+            });
+            println!(
+                "overall={:?} should_sync={} alerts={} exit_code={}",
+                verdict.overall,
+                verdict.should_sync,
+                verdict.alerts.len(),
+                verdict.exit_code
+            );
+            for a in &verdict.alerts {
+                println!("  [{:?}] {}: {}", a.severity, a.code, a.message);
+            }
+            if verdict.overall == Severity::Critical {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+        other => {
+            eprintln!("Unknown subcommand: {other}");
+            print_usage();
+            ExitCode::from(2)
+        }
+    }
+}

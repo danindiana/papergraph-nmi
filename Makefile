@@ -33,9 +33,9 @@ LDFLAGS := -stdlib=libc++ -lc++ -lc++abi \
            $(TT_BUILD)/lib/libdevice.so \
            -ldl -lpthread -latomic
 
-.PHONY: all bench coprocessor clean
+.PHONY: all bench coprocessor kernels-bench kernels-bench-tt clean
 
-all: bin/bench_phase1_encoders bin/gs_nmi_coprocessor
+all: bin/bench_phase1_encoders bin/gs_nmi_coprocessor bin/bench_custom_kernels
 
 bin:
 	mkdir -p bin
@@ -45,6 +45,20 @@ bin/bench_phase1_encoders: src/bench_phase1_encoders.cpp include/gs_bert_encoder
 
 bin/gs_nmi_coprocessor: src/gs_nmi_coprocessor.cpp include/gs_bert_encoder.hpp include/gs_safetensors.hpp include/gs_wordpiece.hpp | bin
 	$(CXX) $(CXXFLAGS) -o $@ src/gs_nmi_coprocessor.cpp $(LDFLAGS)
+
+# Portable C++20 AVX2/F16C/FMA custom-kernel parity + SIMD benchmark (no tt-metal required)
+bin/bench_custom_kernels: src/bench_custom_kernels.cpp include/gs_abtt_simd.hpp include/gs_custom_kernels.hpp | bin
+	$(CXX) -std=c++20 -O3 -mavx2 -mf16c -mfma -Wall -Wextra -Iinclude -o $@ src/bench_custom_kernels.cpp -lm
+
+# Full tt-metal v0.55.0 linked build verifying custom Grayskull RISC-V Tensix kernel host launcher
+bin/bench_custom_kernels_tt: src/bench_custom_kernels.cpp include/gs_abtt_simd.hpp include/gs_custom_kernels.hpp | bin
+	$(CXX) $(CXXFLAGS) -mf16c -DPGNMI_WITH_TT_METAL=1 -o $@ src/bench_custom_kernels.cpp $(LDFLAGS)
+
+kernels-bench: bin/bench_custom_kernels
+	./bin/bench_custom_kernels
+
+kernels-bench-tt: bin/bench_custom_kernels_tt
+	./bin/bench_custom_kernels_tt
 
 clean:
 	rm -rf bin/*

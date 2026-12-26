@@ -1,0 +1,156 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 650" width="1200" height="650" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d0a18"/>
+      <stop offset="100%" stop-color="#140f24"/>
+    </linearGradient>
+    <linearGradient id="purpleCard" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22173d"/>
+      <stop offset="100%" stop-color="#171029"/>
+    </linearGradient>
+    <linearGradient id="cyanGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#00e5ff"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="accentPurple" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#a855f7"/>
+      <stop offset="100%" stop-color="#6d28d9"/>
+    </linearGradient>
+    <linearGradient id="emeraldGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="coralGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#fb7185"/>
+      <stop offset="100%" stop-color="#f43f5e"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#00e5ff"/>
+    </marker>
+    <marker id="arrowPurple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#c084fc"/>
+    </marker>
+    <marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="650" rx="18" fill="url(#bgGrad)"/>
+  <rect x="1.5" y="1.5" width="1197" height="647" rx="16.5" fill="none" stroke="#3b2663" stroke-width="1.5"/>
+
+  <rect x="28" y="22" width="164" height="26" rx="13" fill="#2e1a52" stroke="#8b5cf6" stroke-width="1"/>
+  <text x="110" y="39" text-anchor="middle" fill="#ddd6fe" font-size="11.5" font-weight="700" font-family="JetBrains Mono, monospace">NMI GEOMETRY</text>
+  <text x="208" y="40" fill="#f8fafc" font-size="22" font-weight="700">Seven Persistent Float16 Semantic Spaces & ABTT Isotropic NMI Geometry</text>
+  <text x="28" y="68" fill="#a78bfa" font-size="13">439,667 unit-normalized 384-d vectors (622.5 MB) + why ABTT cone debiasing lifts cross-domain AUROC from 0.4693 to 0.9147</text>
+  <line x1="28" y1="82" x2="1172" y2="82" stroke="#2d1f4d" stroke-width="1.2"/>
+
+  <rect x="28" y="102" width="586" height="484" rx="14" fill="url(#purpleCard)" stroke="#6d28d9" stroke-width="1.5"/>
+  <text x="48" y="130" fill="#e9d5ff" font-size="15" font-weight="700">7 Persistent Mmap Vector Slabs (439,667 Vectors)</text>
+  <text x="48" y="149" fill="#94a3b8" font-size="11.5" font-family="JetBrains Mono, monospace">vectors_&lt;space&gt;.f16 + meta_&lt;space&gt;.sqlite (622.5 MB total)</text>
+
+  <rect x="46" y="166" width="550" height="48" rx="8" fill="#100b1e" stroke="#38bdf8" stroke-width="1.1"/>
+  <rect x="46" y="166" width="6" height="48" rx="3" fill="#38bdf8"/>
+  <text x="64" y="186" fill="#f8fafc" font-size="12.5" font-weight="700" font-family="JetBrains Mono, monospace">1. abstracts</text>
+  <text x="64" y="204" fill="#94a3b8" font-size="11">Title + motivation / abstract summaries</text>
+  <text x="492" y="187" text-anchor="end" fill="#38bdf8" font-size="12.5" font-weight="700" font-family="JetBrains Mono, monospace">46,840</text>
+  <text x="582" y="187" text-anchor="end" fill="#cbd5e1" font-size="11.5" font-family="JetBrains Mono, monospace">54.0 MB</text>
+
+  <rect x="46" y="224" width="550" height="48" rx="8" fill="#100b1e" stroke="#00e5ff" stroke-width="1.1"/>
+  <rect x="46" y="224" width="6" height="48" rx="3" fill="#00e5ff"/>
+  <text x="64" y="244" fill="#f8fafc" font-size="12.5" font-weight="700" font-family="JetBrains Mono, monospace">2. passages</text>
+  <text x="64" y="262" fill="#94a3b8" font-size="11">Section-aware & symbolic-logic passages</text>
+  <text x="492" y="245" text-anchor="end" fill="#00e5ff" font-size="12.5" font-weight="700" font-family="JetBrains Mono, monospace">203,715</text>
+  <text x="582" y="245" text-anchor="end" fill="#cbd5e1" font-size="11.5" font-family="JetBrains Mono, monospace">253.7 MB</text>
+
+  <rect x="46" y="282" width="550" height="48" rx="8" fill="#100b1e" stroke="#a855f7" stroke-width="1.1"/>
+  <rect x="46" y="282" width="6" height="48" rx="3" fill="#a855f7"/>
+  <text x="64" y="302" fill="#f8fafc" font-size="12.5" font-weight="700" font-family="JetBrains Mono, monospace">3. mechanisms (+aux)</text>
+  <text x="64" y="320" fill="#94a3b8" font-size="11">1,512 FormalMechanisms + 3,024 IO slabs</text>
+  <text x="492" y="303" text-anchor="end" fill="#a855f7" font-size="12.5" font-weight="700" font-family="JetBrains Mono, monospace">4,536</text>
+  <text x="582" y="303" text-anchor="end" fill="#cbd5e1" font-size="11.5" font-family="JetBrains Mono, monospace">11.2 MB</text>
+
+  <rect x="46" y="340" width="550" height="48" rx="8" fill="#100b1e" stroke="#c084fc" stroke-width="1.1"/>
+  <rect x="46" y="340" width="6" height="48" rx="3" fill="#c084fc"/>
+  <text x="64" y="360" fill="#f8fafc" font-size="12.5" font-weight="700" font-family="JetBrains Mono, monospace">4. equations</text>
+  <text x="64" y="378" fill="#94a3b8" font-size="11">Canonical SymPy, alpha-sig, LaTeX</text>
+  <text x="492" y="361" text-anchor="end" fill="#c084fc" font-size="12.5" font-weight="700" font-family="JetBrains Mono, monospace">60,000</text>
+  <text x="582" y="361" text-anchor="end" fill="#cbd5e1" font-size="11.5" font-family="JetBrains Mono, monospace">79.6 MB</text>
+
+  <rect x="46" y="398" width="550" height="48" rx="8" fill="#100b1e" stroke="#818cf8" stroke-width="1.1"/>
+  <rect x="46" y="398" width="6" height="48" rx="3" fill="#818cf8"/>
+  <text x="64" y="418" fill="#f8fafc" font-size="12.5" font-weight="700" font-family="JetBrains Mono, monospace">5. graph_relations</text>
+  <text x="64" y="436" fill="#94a3b8" font-size="11">Typed scientific_relationships edges</text>
+  <text x="492" y="419" text-anchor="end" fill="#818cf8" font-size="12.5" font-weight="700" font-family="JetBrains Mono, monospace">58,846</text>
+  <text x="582" y="419" text-anchor="end" fill="#cbd5e1" font-size="11.5" font-family="JetBrains Mono, monospace">95.3 MB</text>
+
+  <rect x="46" y="456" width="550" height="48" rx="8" fill="#100b1e" stroke="#fb7185" stroke-width="1.1"/>
+  <rect x="46" y="456" width="6" height="48" rx="3" fill="#fb7185"/>
+  <text x="64" y="476" fill="#f8fafc" font-size="12.5" font-weight="700" font-family="JetBrains Mono, monospace">6. counterevidence</text>
+  <text x="64" y="494" fill="#94a3b8" font-size="11">Negative results, failures, limitations</text>
+  <text x="492" y="477" text-anchor="end" fill="#fb7185" font-size="12.5" font-weight="700" font-family="JetBrains Mono, monospace">54,980</text>
+  <text x="582" y="477" text-anchor="end" fill="#cbd5e1" font-size="11.5" font-family="JetBrains Mono, monospace">109.7 MB</text>
+
+  <rect x="46" y="514" width="550" height="48" rx="8" fill="#100b1e" stroke="#34d399" stroke-width="1.1"/>
+  <rect x="46" y="514" width="6" height="48" rx="3" fill="#34d399"/>
+  <text x="64" y="534" fill="#f8fafc" font-size="12.5" font-weight="700" font-family="JetBrains Mono, monospace">7. nmi_analogies</text>
+  <text x="64" y="552" fill="#94a3b8" font-size="11">Domain-stripped ABTT isotropic cards</text>
+  <text x="492" y="535" text-anchor="end" fill="#34d399" font-size="12.5" font-weight="700" font-family="JetBrains Mono, monospace">10,750</text>
+  <text x="582" y="535" text-anchor="end" fill="#cbd5e1" font-size="11.5" font-family="JetBrains Mono, monospace">18.9 MB</text>
+
+  <rect x="640" y="102" width="532" height="224" rx="14" fill="url(#purpleCard)" stroke="#00e5ff" stroke-width="1.5"/>
+  <text x="660" y="130" fill="#00e5ff" font-size="15" font-weight="700">ABTT Isotropic Cone Debiasing on Grayskull</text>
+  <text x="660" y="150" fill="#cbd5e1" font-size="12">Raw Transformer embeddings cluster in a narrow anisotropic cone:</text>
+  <rect x="660" y="164" width="234" height="142" rx="10" fill="#110b20" stroke="#fb7185"/>
+  <text x="674" y="186" fill="#fb7185" font-size="12" font-weight="700">Before ABTT (Raw Cone)</text>
+  <path d="M 702 288 L 764 202 L 804 220 Z" fill="#fb7185" opacity="0.22" stroke="#fb7185" stroke-width="1.5"/>
+  <circle cx="768" cy="214" r="4" fill="#34d399"/><circle cx="776" cy="224" r="4" fill="#fb7185"/>
+  <circle cx="786" cy="218" r="4" fill="#34d399"/><circle cx="760" cy="226" r="4" fill="#fb7185"/>
+  <text x="674" y="274" fill="#cbd5e1" font-size="10.5" font-family="JetBrains Mono, monospace">Pos=0.796 vs Neg=0.713</text>
+  <text x="674" y="294" fill="#fb7185" font-size="11" font-weight="700" font-family="JetBrains Mono, monospace">Sep = +0.083 (cramped)</text>
+
+  <line x1="898" y1="236" x2="922" y2="236" stroke="#34d399" stroke-width="2.4" marker-end="url(#arrowEmerald)"/>
+
+  <rect x="926" y="164" width="228" height="142" rx="10" fill="#110b20" stroke="#34d399"/>
+  <text x="940" y="186" fill="#34d399" font-size="12" font-weight="700">After ABTT (k=2, a=0.70)</text>
+  <circle cx="1040" cy="224" r="26" fill="none" stroke="#34d399" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <circle cx="1020" cy="211" r="4" fill="#34d399"/><circle cx="1032" cy="207" r="4" fill="#34d399"/>
+  <circle cx="1060" cy="235" r="4" fill="#fb7185"/><circle cx="1050" cy="244" r="4" fill="#fb7185"/>
+  <text x="940" y="274" fill="#cbd5e1" font-size="10.5" font-family="JetBrains Mono, monospace">P_nmi = I - 0.70 Q Q^T</text>
+  <text x="940" y="294" fill="#34d399" font-size="11" font-weight="700" font-family="JetBrains Mono, monospace">Sep = +0.315 (3.7x lift!)</text>
+
+  <!-- Phase VI AUROC Benchmark Bars -->
+  <rect x="640" y="344" width="532" height="242" rx="14" fill="url(#purpleCard)" stroke="#34d399" stroke-width="1.5"/>
+  <text x="660" y="372" fill="#34d399" font-size="15" font-weight="700">Phase VI Discovery Benchmark (46 Ground-Truth Pairs)</text>
+  <text x="660" y="391" fill="#94a3b8" font-size="11.5" font-family="JetBrains Mono, monospace">Distinct-pair cross-domain analogy AUROC</text>
+
+  <text x="660" y="424" fill="#e2e8f0" font-size="11.5">Lexical / BM25 Baseline</text>
+  <rect x="854" y="411" width="265" height="17" rx="4" fill="#0f0a1d"/>
+  <rect x="854" y="411" width="124" height="17" rx="4" fill="#64748b"/>
+  <text x="1156" y="424" text-anchor="end" fill="#64748b" font-size="12" font-weight="700" font-family="JetBrains Mono, monospace">0.4693</text>
+
+  <text x="660" y="457" fill="#e2e8f0" font-size="11.5">Naive Centroid Subtract</text>
+  <rect x="854" y="444" width="265" height="17" rx="4" fill="#0f0a1d"/>
+  <rect x="854" y="444" width="154" height="17" rx="4" fill="#f97316"/>
+  <text x="1156" y="457" text-anchor="end" fill="#f97316" font-size="12" font-weight="700" font-family="JetBrains Mono, monospace">0.5833</text>
+
+  <text x="660" y="490" fill="#e2e8f0" font-size="11.5">Raw BGE-small Embeddings</text>
+  <rect x="854" y="477" width="265" height="17" rx="4" fill="#0f0a1d"/>
+  <rect x="854" y="477" width="201" height="17" rx="4" fill="#38bdf8"/>
+  <text x="1156" y="490" text-anchor="end" fill="#38bdf8" font-size="12" font-weight="700" font-family="JetBrains Mono, monospace">0.7600</text>
+
+  <text x="660" y="523" fill="#e2e8f0" font-size="11.5">All-MiniLM-L6-v2 + ABTT</text>
+  <rect x="854" y="510" width="265" height="17" rx="4" fill="#0f0a1d"/>
+  <rect x="854" y="510" width="226" height="17" rx="4" fill="#a855f7"/>
+  <text x="1156" y="523" text-anchor="end" fill="#a855f7" font-size="12" font-weight="700" font-family="JetBrains Mono, monospace">0.8533</text>
+
+  <text x="660" y="556" fill="#e2e8f0" font-size="11.5">BGE-small + ABTT (Prod)</text>
+  <rect x="854" y="543" width="265" height="17" rx="4" fill="#0f0a1d"/>
+  <rect x="854" y="543" width="242" height="17" rx="4" fill="#34d399"/>
+  <text x="1156" y="556" text-anchor="end" fill="#34d399" font-size="12" font-weight="700" font-family="JetBrains Mono, monospace">0.9147</text>
+
+  <line x1="28" y1="610" x2="1172" y2="610" stroke="#2d1f4d" stroke-width="1"/>
+  <text x="28" y="632" fill="#94a3b8" font-size="11.5" font-family="JetBrains Mono, monospace">Full 7-space build: 190.46 s · 4.81 Wh ($0.00058) on spinoza Dual Grayskull · 0% VRAM touch on worlock GPUs</text>
+  <text x="1172" y="632" text-anchor="end" fill="#c084fc" font-size="11.5" font-weight="600" font-family="JetBrains Mono, monospace">github.com/danindiana/papergraph-nmi</text>
+</svg>

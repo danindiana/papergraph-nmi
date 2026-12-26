@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" width="1200" height="640" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d0a18"/>
+      <stop offset="100%" stop-color="#140f24"/>
+    </linearGradient>
+    <linearGradient id="purpleCard" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22173d"/>
+      <stop offset="100%" stop-color="#171029"/>
+    </linearGradient>
+    <linearGradient id="cyanGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#00e5ff"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="accentPurple" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#a855f7"/>
+      <stop offset="100%" stop-color="#6d28d9"/>
+    </linearGradient>
+    <linearGradient id="emeraldGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="coralGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#fb7185"/>
+      <stop offset="100%" stop-color="#f43f5e"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#00e5ff"/>
+    </marker>
+    <marker id="arrowPurple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#c084fc"/>
+    </marker>
+    <marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="640" rx="18" fill="url(#bgGrad)"/>
+  <rect x="1.5" y="1.5" width="1197" height="637" rx="16.5" fill="none" stroke="#3b2663" stroke-width="1.5"/>
+
+  <rect x="28" y="22" width="164" height="26" rx="13" fill="#2e1a52" stroke="#8b5cf6" stroke-width="1"/>
+  <text x="110" y="39" text-anchor="middle" fill="#ddd6fe" font-size="11.5" font-weight="700" font-family="JetBrains Mono, monospace">NATIVE MIGRATION</text>
+  <text x="208" y="40" fill="#f8fafc" font-size="22" font-weight="700">Polyglot Migration Architecture: Python -> Rust SIMD -> C++20 -> Grayskull Kernels</text>
+  <text x="28" y="68" fill="#a78bfa" font-size="13">Measured 30.1x Top-K search speedup & zero-copy FFI bridging PGIS Python orchestration to native metal</text>
+  <line x1="28" y1="82" x2="1172" y2="82" stroke="#2d1f4d" stroke-width="1.2"/>
+
+  <rect x="28" y="102" width="262" height="352" rx="14" fill="url(#purpleCard)" stroke="#fbbf24" stroke-width="1.6"/>
+  <text x="44" y="129" fill="#fbbf24" font-size="13.5" font-weight="700">Layer 1 · Python Orchestration</text>
+  <text x="44" y="148" fill="#94a3b8" font-size="10.5" font-family="JetBrains Mono, monospace">scripts/pgis_nmi/*.py</text>
+
+  <rect x="42" y="166" width="234" height="56" rx="8" fill="#100b1e" stroke="#2f2050"/>
+  <text x="52" y="187" fill="#f8fafc" font-size="11.5" font-weight="700">PGIS MCP & FastAPI Routes</text>
+  <text x="52" y="206" fill="#cbd5e1" font-size="10.2" font-family="JetBrains Mono, monospace">25 MCP tools + REST SSE/JSON</text>
+
+  <rect x="42" y="234" width="234" height="56" rx="8" fill="#100b1e" stroke="#2f2050"/>
+  <text x="52" y="255" fill="#f8fafc" font-size="11.5" font-weight="700">native_bridge.py (ctypes)</text>
+  <text x="52" y="274" fill="#cbd5e1" font-size="10.2" font-family="JetBrains Mono, monospace">Auto-loads libpapergraph_nmi.so</text>
+
+  <rect x="42" y="302" width="234" height="56" rx="8" fill="#100b1e" stroke="#2f2050"/>
+  <text x="52" y="323" fill="#f8fafc" font-size="11.5" font-weight="700">Legacy NumPy Top-K Baseline</text>
+  <text x="52" y="342" fill="#cbd5e1" font-size="10.2" font-family="JetBrains Mono, monospace">72.16 ms / 100K x 384 (153 MB temp)</text>
+
+  <rect x="42" y="370" width="234" height="56" rx="8" fill="#100b1e" stroke="#2f2050"/>
+  <text x="52" y="391" fill="#f8fafc" font-size="11.5" font-weight="700">Transparent Fallback</text>
+  <text x="52" y="410" fill="#cbd5e1" font-size="10.2" font-family="JetBrains Mono, monospace">Zero-breakage drop-in compatibility</text>
+
+  <rect x="322" y="102" width="262" height="352" rx="14" fill="url(#purpleCard)" stroke="#fb7185" stroke-width="1.6"/>
+  <text x="338" y="129" fill="#fb7185" font-size="13.5" font-weight="700">Layer 2 · Rust Core & CLI</text>
+  <text x="338" y="148" fill="#94a3b8" font-size="10.5" font-family="JetBrains Mono, monospace">rust/crates/papergraph-nmi-core</text>
+
+  <rect x="336" y="166" width="234" height="56" rx="8" fill="#100b1e" stroke="#2f2050"/>
+  <text x="346" y="187" fill="#f8fafc" font-size="11.5" font-weight="700">f16_simd.rs (AVX2+F16C+FMA)</text>
+  <text x="346" y="206" fill="#cbd5e1" font-size="10.2" font-family="JetBrains Mono, monospace">2.24 ms / 100K x 384 (34.3 GB/s)</text>
+
+  <rect x="336" y="234" width="234" height="56" rx="8" fill="#100b1e" stroke="#2f2050"/>
+  <text x="346" y="255" fill="#f8fafc" font-size="11.5" font-weight="700">store.rs (Atomic f16 Slabs)</text>
+  <text x="346" y="274" fill="#cbd5e1" font-size="10.2" font-family="JetBrains Mono, monospace">4 GiB cap, non-symlink, NaN-safe</text>
+
+  <rect x="336" y="302" width="234" height="56" rx="8" fill="#100b1e" stroke="#2f2050"/>
+  <text x="346" y="323" fill="#f8fafc" font-size="11.5" font-weight="700">abtt.rs & fusion.rs</text>
+  <text x="346" y="342" fill="#cbd5e1" font-size="10.2" font-family="JetBrains Mono, monospace">MT ABTT, RRF, cross-domain, AUROC</text>
+
+  <rect x="336" y="370" width="234" height="56" rx="8" fill="#100b1e" stroke="#2f2050"/>
+  <text x="346" y="391" fill="#f8fafc" font-size="11.5" font-weight="700">pgnmi CLI + C-ABI (.so)</text>
+  <text x="346" y="410" fill="#cbd5e1" font-size="10.2" font-family="JetBrains Mono, monospace">492 KB bin, 387 KB lib, 0 deps</text>
+
+  <rect x="616" y="102" width="262" height="352" rx="14" fill="url(#purpleCard)" stroke="#38bdf8" stroke-width="1.6"/>
+  <text x="632" y="129" fill="#38bdf8" font-size="13.5" font-weight="700">Layer 3 · C++20 Engine</text>
+  <text x="632" y="148" fill="#94a3b8" font-size="10.5" font-family="JetBrains Mono, monospace">include/*.hpp + src/*.cpp</text>
+
+  <rect x="630" y="166" width="234" height="56" rx="8" fill="#100b1e" stroke="#2f2050"/>
+  <text x="640" y="187" fill="#f8fafc" font-size="11.5" font-weight="700">gs_bert_encoder.hpp</text>
+  <text x="640" y="206" fill="#cbd5e1" font-size="10.2" font-family="JetBrains Mono, monospace">Dual-card tt-metal v0.55.0 BERT</text>
+
+  <rect x="630" y="234" width="234" height="56" rx="8" fill="#100b1e" stroke="#2f2050"/>
+  <text x="640" y="255" fill="#f8fafc" font-size="11.5" font-weight="700">gs_abtt_simd.hpp</text>
+  <text x="640" y="274" fill="#cbd5e1" font-size="10.2" font-family="JetBrains Mono, monospace">2.49 ms AVX2/F16C + ABTT + RRF</text>
+
+  <rect x="630" y="302" width="234" height="56" rx="8" fill="#100b1e" stroke="#2f2050"/>
+  <text x="640" y="323" fill="#f8fafc" font-size="11.5" font-weight="700">gs_custom_kernels.hpp</text>
+  <text x="640" y="342" fill="#cbd5e1" font-size="10.2" font-family="JetBrains Mono, monospace">tt-metal Program / CB / CoreRange</text>
+
+  <rect x="630" y="370" width="234" height="56" rx="8" fill="#100b1e" stroke="#2f2050"/>
+  <text x="640" y="391" fill="#f8fafc" font-size="11.5" font-weight="700">gs_nmi_coprocessor.cpp</text>
+  <text x="640" y="410" fill="#cbd5e1" font-size="10.2" font-family="JetBrains Mono, monospace">Bearer HTTP daemon :8889 (live)</text>
+
+  <rect x="910" y="102" width="262" height="352" rx="14" fill="url(#purpleCard)" stroke="#a855f7" stroke-width="1.6"/>
+  <text x="926" y="129" fill="#a855f7" font-size="13.5" font-weight="700">Layer 4 · Tensix Kernels</text>
+  <text x="926" y="148" fill="#94a3b8" font-size="10.5" font-family="JetBrains Mono, monospace">kernels/{dataflow,compute}/*.cpp</text>
+
+  <rect x="924" y="166" width="234" height="56" rx="8" fill="#100b1e" stroke="#2f2050"/>
+  <text x="934" y="187" fill="#f8fafc" font-size="11.5" font-weight="700">reader_abtt_l2norm.cpp</text>
+  <text x="934" y="206" fill="#cbd5e1" font-size="10.2" font-family="JetBrains Mono, monospace">NCRISC NoC0 async tile streaming</text>
+
+  <rect x="924" y="234" width="234" height="56" rx="8" fill="#100b1e" stroke="#2f2050"/>
+  <text x="934" y="255" fill="#f8fafc" font-size="11.5" font-weight="700">abtt_fused_l2norm_compute</text>
+  <text x="934" y="274" fill="#cbd5e1" font-size="10.2" font-family="JetBrains Mono, monospace">TRISC sub + matmul + SFPU rsqrt</text>
+
+  <rect x="924" y="302" width="234" height="56" rx="8" fill="#100b1e" stroke="#2f2050"/>
+  <text x="934" y="323" fill="#f8fafc" font-size="11.5" font-weight="700">writer_abtt_l2norm.cpp</text>
+  <text x="934" y="342" fill="#cbd5e1" font-size="10.2" font-family="JetBrains Mono, monospace">BRISC CB16 -> DRAM unit vectors</text>
+
+  <rect x="924" y="370" width="234" height="56" rx="8" fill="#100b1e" stroke="#2f2050"/>
+  <text x="934" y="391" fill="#f8fafc" font-size="11.5" font-weight="700">cosine_topk_score_compute</text>
+  <text x="934" y="410" fill="#cbd5e1" font-size="10.2" font-family="JetBrains Mono, monospace">TRISC Q@K^T + SFPU ReLU clamp</text>
+  <line x1="292" y1="278" x2="318" y2="278" stroke="#00e5ff" stroke-width="2.4" marker-end="url(#arrowCyan)"/>
+  <line x1="586" y1="278" x2="612" y2="278" stroke="#00e5ff" stroke-width="2.4" marker-end="url(#arrowCyan)"/>
+  <line x1="880" y1="278" x2="906" y2="278" stroke="#00e5ff" stroke-width="2.4" marker-end="url(#arrowCyan)"/>
+
+  <rect x="28" y="476" width="1144" height="108" rx="14" fill="#120c24" stroke="#34d399" stroke-width="1.5"/>
+  <text x="48" y="502" fill="#34d399" font-size="14" font-weight="700">Measured Host Top-K Exact Cosine Search (100,000 x 384 Float16 Slab · spinoza Ryzen 7 7700)</text>
+
+  <text x="48" y="530" fill="#fbbf24" font-size="11.5" font-family="JetBrains Mono, monospace">Python NumPy Baseline</text>
+  <rect x="268" y="518" width="660" height="16" rx="4" fill="#fbbf24" opacity="0.82"/>
+  <text x="942" y="530" fill="#fbbf24" font-size="12" font-weight="700" font-family="JetBrains Mono, monospace">72.16 ms (1.0x)</text>
+
+  <text x="48" y="553" fill="#38bdf8" font-size="11.5" font-family="JetBrains Mono, monospace">C++20 AVX2/F16C (1T)</text>
+  <rect x="268" y="541" width="24" height="16" rx="4" fill="#38bdf8"/>
+  <text x="304" y="553" fill="#38bdf8" font-size="12" font-weight="700" font-family="JetBrains Mono, monospace">2.49 ms · 30.9 GB/s (29.0x faster)</text>
+
+  <text x="48" y="575" fill="#34d399" font-size="11.5" font-family="JetBrains Mono, monospace">Rust AVX2/F16C (8T)</text>
+  <rect x="268" y="563" width="21" height="16" rx="4" fill="#34d399"/>
+  <text x="304" y="575" fill="#34d399" font-size="12" font-weight="700" font-family="JetBrains Mono, monospace">2.24 ms · 34.3 GB/s (32.2x faster · 30.1x via Python ctypes FFI!)</text>
+
+  <line x1="28" y1="600" x2="1172" y2="600" stroke="#2d1f4d" stroke-width="1"/>
+  <text x="28" y="622" fill="#94a3b8" font-size="11.5" font-family="JetBrains Mono, monospace">Zero-dependency Rust workspace (5/5 tests, 0 clippy warnings) + C++20 ASan/UBSan + tt-metal v0.55.0 verified</text>
+  <text x="1172" y="622" text-anchor="end" fill="#c084fc" font-size="11.5" font-weight="600" font-family="JetBrains Mono, monospace">github.com/danindiana/papergraph-nmi</text>
+</svg>

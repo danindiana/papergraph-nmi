@@ -1,0 +1,11 @@
+[package]
+name = "papergraph-nmi-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Zero-dependency Rust SIMD/AVX2-F16C vector slab store, ABTT debiasing, RRF/AUROC discovery engine, Grayskull coprocessor client, and C-ABI FFI for PaperGraph NMI."
+
+[lib]
+name = "papergraph_nmi"
+crate-type = ["rlib", "cdylib"]

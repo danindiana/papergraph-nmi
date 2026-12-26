@@ -2,11 +2,13 @@
 bin/
 *.o
 *.so
+rust/target/
 
-# Downloaded HuggingFace model weights (re-fetch with scripts/download_models.py)
+# Downloaded HuggingFace model weights & tokenizers (re-fetch locally)
 models/*/model.safetensors
 models/*/pytorch_model.bin
 models/*/*.bin
+models/bge-base-en-v1.5/
 
 # Runtime logs & caches
 *.log

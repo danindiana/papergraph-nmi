@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+title: "PaperGraph NMI: Dual Tenstorrent Grayskull Neural Mechanism Index Coprocessor"
+message: "If you use PaperGraph NMI, its custom Grayskull Tensix kernels, or its ABTT scientific analogy evaluation in your research, please cite this repository."
+type: software
+version: "2.0.0"
+date-released: "2026-12-26"
+license: MIT
+repository-code: "https://github.com/danindiana/papergraph-nmi"
+url: "https://github.com/danindiana/papergraph-nmi"
+authors:
+  - alias: "danindiana"
+    name: "PaperGraph NMI Contributors"
+keywords:
+  - tenstorrent
+  - grayskull
+  - tt-metal
+  - neural-mechanism-index
+  - scientific-discovery
+  - risc-v
+  - rust
+  - simd
+  - mcp
+  - knowledge-graph

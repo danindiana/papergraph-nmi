@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="PaperGraph NMI Logo">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="45%" r="65%">
+      <stop offset="0%" stop-color="#1b1230"/>
+      <stop offset="100%" stop-color="#0b0914"/>
+    </radialGradient>
+    <linearGradient id="hexGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#c4b5fd"/>
+      <stop offset="50%" stop-color="#7c3aed"/>
+      <stop offset="100%" stop-color="#4c1d95"/>
+    </linearGradient>
+    <linearGradient id="cyanEdge" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00e5ff"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="coralEdge" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fb7185"/>
+      <stop offset="100%" stop-color="#f43f5e"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="3.2" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <rect width="256" height="256" rx="44" fill="url(#bg)"/>
+
+  <!-- Perimeter Coprocessor Traces -->
+  <g stroke="#6d28d9" stroke-width="2" stroke-linecap="round" opacity="0.72">
+    <line x1="128" y1="16" x2="128" y2="34"/>
+    <line x1="108" y1="20" x2="114" y2="38"/>
+    <line x1="148" y1="20" x2="142" y2="38"/>
+    <line x1="128" y1="222" x2="128" y2="240"/>
+    <line x1="108" y1="236" x2="114" y2="218"/>
+    <line x1="148" y1="236" x2="142" y2="218"/>
+    <line x1="20" y1="128" x2="40" y2="128"/>
+    <line x1="24" y1="108" x2="42" y2="114"/>
+    <line x1="24" y1="148" x2="42" y2="142"/>
+    <line x1="216" y1="128" x2="236" y2="128"/>
+    <line x1="214" y1="114" x2="232" y2="108"/>
+    <line x1="214" y1="142" x2="232" y2="148"/>
+  </g>
+
+  <!-- Outer Hexagonal Silicon Die Frame -->
+  <polygon points="128,32 211,80 211,176 128,224 45,176 45,80"
+           fill="#130d24" stroke="url(#hexGrad)" stroke-width="8" stroke-linejoin="round"/>
+  <polygon points="128,48 197,88 197,168 128,208 59,168 59,88"
+           fill="#0d0a18" stroke="#7c3aed" stroke-width="2" opacity="0.85"/>
+
+  <!-- 7-Node Neural Mechanism Constellation Edges -->
+  <g stroke-width="3.5" stroke-linecap="round" filter="url(#glow)">
+    <line x1="128" y1="74" x2="175" y2="101" stroke="url(#cyanEdge)"/>
+    <line x1="81" y1="101" x2="128" y2="128" stroke="url(#cyanEdge)"/>
+    <line x1="128" y1="128" x2="175" y2="155" stroke="url(#cyanEdge)"/>
+    <line x1="81" y1="155" x2="128" y2="182" stroke="url(#cyanEdge)"/>
+
+    <line x1="128" y1="74" x2="81" y2="101" stroke="url(#coralEdge)"/>
+    <line x1="128" y1="74" x2="128" y2="182" stroke="url(#coralEdge)"/>
+    <line x1="81" y1="101" x2="81" y2="155" stroke="url(#coralEdge)"/>
+    <line x1="175" y1="101" x2="175" y2="155" stroke="url(#coralEdge)"/>
+    <line x1="175" y1="101" x2="81" y2="155" stroke="url(#coralEdge)"/>
+    <line x1="175" y1="155" x2="128" y2="182" stroke="url(#coralEdge)"/>
+  </g>
+
+  <!-- 7 Luminous Semantic Space Nodes -->
+  <g filter="url(#glow)">
+    <circle cx="128" cy="74" r="10.5" fill="#0b0914" stroke="#c4b5fd" stroke-width="3"/>
+    <circle cx="128" cy="74" r="4.8" fill="#00e5ff"/>
+
+    <circle cx="175" cy="101" r="10.5" fill="#0b0914" stroke="#c4b5fd" stroke-width="3"/>
+    <circle cx="175" cy="101" r="4.8" fill="#00e5ff"/>
+
+    <circle cx="175" cy="155" r="10.5" fill="#0b0914" stroke="#c4b5fd" stroke-width="3"/>
+    <circle cx="175" cy="155" r="4.8" fill="#00e5ff"/>
+
+    <circle cx="128" cy="182" r="10.5" fill="#0b0914" stroke="#c4b5fd" stroke-width="3"/>
+    <circle cx="128" cy="182" r="4.8" fill="#00e5ff"/>
+
+    <circle cx="81" cy="155" r="10.5" fill="#0b0914" stroke="#c4b5fd" stroke-width="3"/>
+    <circle cx="81" cy="155" r="4.8" fill="#00e5ff"/>
+
+    <circle cx="81" cy="101" r="10.5" fill="#0b0914" stroke="#c4b5fd" stroke-width="3"/>
+    <circle cx="81" cy="101" r="4.8" fill="#00e5ff"/>
+
+    <circle cx="128" cy="128" r="12.5" fill="#0b0914" stroke="#e9d5ff" stroke-width="3.5"/>
+    <circle cx="128" cy="128" r="6" fill="#00e5ff"/>
+  </g>
+</svg>
