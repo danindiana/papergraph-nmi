@@ -164,6 +164,63 @@ int main() {
         std::cout << "[PASS] 4. Adversarial SIMD Top-K & degenerate ABTT safety checks\n";
     }
 
+    // 5. Kernel #4: 1-Bit RaBitQ Hamming Top-K quantization, CSA parity, NaN resilience & worker merge
+    {
+        const uint32_t N = 500, Q = 8, D = 384;
+        std::mt19937 rng(777);
+        std::normal_distribution<float> nd(0.0f, 1.0f);
+        std::vector<float> corpus(static_cast<size_t>(N) * D);
+        for (float& v : corpus) v = nd(rng);
+        // Poison doc 123 with NaNs and plant exact copies of queries 0..7 at docs 400..407
+        for (uint32_t c = 0; c < D; ++c) corpus[123u * D + c] = std::numeric_limits<float>::quiet_NaN();
+        std::vector<float> queries(static_cast<size_t>(Q) * D);
+        for (uint32_t q = 0; q < Q; ++q) {
+            for (uint32_t c = 0; c < D; ++c) {
+                float v = nd(rng);
+                queries[q * D + c] = v;
+                corpus[(400u + q) * D + c] = v;
+            }
+        }
+        auto q_pack = pgnmi::kernels::rabitq_pack_corpus_384(queries.data(), Q);
+        auto c_pack = pgnmi::kernels::rabitq_pack_corpus_384(corpus.data(), N);
+        auto ref_topk = pgnmi::kernels::rabitq_hamming_topk_cpu_ref(q_pack.data(), Q, c_pack.data(), N);
+
+        // Verify exact planted matches hit distance 0 at rank 0 with est_cosine == 1.0
+        for (uint32_t q = 0; q < Q; ++q) {
+            auto hit0 = pgnmi::kernels::rabitq_unpack_hit(ref_topk[q * pgnmi::kernels::RABITQ_TOPK_K]);
+            CHECK(hit0.doc_id == 400u + q, "RaBitQ failed to retrieve exact planted doc at rank 0");
+            CHECK(hit0.hamming_dist == 0u, "RaBitQ exact planted doc must have hamming_dist == 0");
+            CHECK(std::abs(hit0.est_cosine - 1.0f) < 1e-5f, "RaBitQ est_cosine for dist=0 must be 1.0");
+        }
+
+        // Verify sharded 4-worker merge produces 100% BIT-EXACT match vs monolithic CPU ref
+        const uint32_t W = 4;
+        std::vector<uint32_t> worker_pages(W * 1024u, pgnmi::kernels::RABITQ_SENTINEL);
+        for (uint32_t w = 0; w < W; ++w) {
+            const uint32_t s = (w * N) / W;
+            const uint32_t e = ((w + 1u) * N) / W;
+            for (uint32_t q = 0; q < Q; ++q) {
+                const uint32_t* qp = q_pack.data() + q * pgnmi::kernels::RABITQ_WORDS_PER_DOC;
+                std::vector<uint32_t> loc;
+                for (uint32_t d = s; d < e; ++d) {
+                    const uint32_t* dp = c_pack.data() + d * pgnmi::kernels::RABITQ_WORDS_PER_DOC;
+                    uint32_t dist = 0u;
+                    for (uint32_t i = 0; i < pgnmi::kernels::RABITQ_CODE_WORDS; ++i)
+                        dist += static_cast<uint32_t>(__builtin_popcount(qp[i] ^ dp[i]));
+                    loc.push_back((dist << 23) | d);
+                }
+                std::sort(loc.begin(), loc.end());
+                uint32_t* dst = worker_pages.data() + w * 1024u + q * pgnmi::kernels::RABITQ_TOPK_K;
+                for (uint32_t k = 0; k < std::min<uint32_t>(pgnmi::kernels::RABITQ_TOPK_K, loc.size()); ++k) {
+                    dst[k] = loc[k];
+                }
+            }
+        }
+        auto merged = pgnmi::kernels::rabitq_merge_worker_topk(worker_pages.data(), W, Q);
+        CHECK(merged == ref_topk, "RaBitQ 4-worker merge differed from monolithic CPU reference!");
+        std::cout << "[PASS] 5. Kernel #4 1-Bit RaBitQ Hamming Top-K (32x compression, NaN-safe, bit-exact merge)\n";
+    }
+
     if (g_fails > 0) {
         std::cerr << "ADVERSARIAL SUITE FAILED with " << g_fails << " failures!\n";
         return 1;

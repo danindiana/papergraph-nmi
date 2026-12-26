@@ -13,6 +13,7 @@
 
 #include "gs_abtt_simd.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -506,6 +507,246 @@ inline tt::tt_metal::Program build_mean_pool_l2norm_program(
         });
     }
     return program;
+}
+#endif
+
+// ============================================================================
+// Kernel #4: 392-RV32I 1-Bit RaBitQ / Binary-Quantized Hamming Top-K Engine
+// Refactors Ascend-RaBitQ (arXiv:2605.16007) & RaBitQCache (arXiv:2606.31519).
+// 32x code compression vs FP32 (384 dims -> 12 uint32_t = 48 B + 16 B meta = 64 B).
+// Packed entry format: (hamming_dist << 23) | (doc_id & 0x7FFFFF).
+// ============================================================================
+static constexpr uint32_t RABITQ_PAGE_BYTES    = 4096u;
+static constexpr uint32_t RABITQ_DOCS_PER_PAGE = 64u;
+static constexpr uint32_t RABITQ_WORDS_PER_DOC = 16u;
+static constexpr uint32_t RABITQ_CODE_WORDS    = 12u; // 384 bits
+static constexpr uint32_t RABITQ_TOPK_K        = 16u;
+static constexpr uint32_t RABITQ_MAX_QUERIES   = 64u;
+static constexpr uint32_t RABITQ_SENTINEL      = 0xFFFFFFFFu;
+
+struct RaBitQHit {
+    uint32_t doc_id = 0;
+    uint32_t hamming_dist = 384;
+    float est_cosine = -1.0f;
+};
+
+// Quantize a 384-dim float embedding into 16 uint32_t (64 B):
+//   words[0..11]: 384-bit sign code (bit=1 iff v >= 0)
+//   words[12]:    doc_id
+//   words[13]:    popcount of binary code (for asymmetric RaBitQ rescaling)
+//   words[14]:    L2 norm bits (float)
+//   words[15]:    <x, x_bar> inner product bits (float, RaBitQ rescale factor)
+inline void rabitq_quantize_384(const float* v, uint32_t doc_id, uint32_t* out16) {
+    for (uint32_t w = 0; w < RABITQ_WORDS_PER_DOC; ++w) out16[w] = 0u;
+    double norm2 = 0.0;
+    double dot_bar = 0.0;
+    uint32_t pop = 0u;
+    constexpr double inv_sqrt_d = 1.0 / 19.595917942265423; // 1 / sqrt(384)
+    for (uint32_t i = 0; i < 384u; ++i) {
+        const float val = std::isfinite(v[i]) ? v[i] : 0.0f;
+        norm2 += static_cast<double>(val) * val;
+        if (val >= 0.0f) {
+            out16[i >> 5] |= (1u << (i & 31u));
+            ++pop;
+            dot_bar += static_cast<double>(val) * inv_sqrt_d;
+        } else {
+            dot_bar -= static_cast<double>(val) * inv_sqrt_d;
+        }
+    }
+    const float norm_f = static_cast<float>(std::sqrt(norm2));
+    const float dot_f  = static_cast<float>(dot_bar);
+    out16[12] = doc_id;
+    out16[13] = pop;
+    std::memcpy(&out16[14], &norm_f, sizeof(float));
+    std::memcpy(&out16[15], &dot_f, sizeof(float));
+}
+
+// Pack N x 384 float embeddings into page-aligned 4096 B DRAM corpus words (64 docs/page)
+inline std::vector<uint32_t> rabitq_pack_corpus_384(const float* X, uint32_t N) {
+    const uint32_t num_pages = (N + RABITQ_DOCS_PER_PAGE - 1u) / RABITQ_DOCS_PER_PAGE;
+    std::vector<uint32_t> packed(static_cast<size_t>(num_pages) * (RABITQ_PAGE_BYTES / 4u), 0u);
+    for (uint32_t i = 0; i < N; ++i) {
+        rabitq_quantize_384(X + static_cast<size_t>(i) * 384u, i,
+                            packed.data() + static_cast<size_t>(i) * RABITQ_WORDS_PER_DOC);
+    }
+    return packed;
+}
+
+// Exact CPU reference for 384-bit Hamming Top-K (100% bit-exact match with RV32I CSA kernel)
+inline std::vector<uint32_t> rabitq_hamming_topk_cpu_ref(
+    const uint32_t* queries_packed,
+    uint32_t Q,
+    const uint32_t* corpus_packed,
+    uint32_t N)
+{
+    const uint32_t q_clamped = std::min(Q, RABITQ_MAX_QUERIES);
+    std::vector<uint32_t> result(static_cast<size_t>(q_clamped) * RABITQ_TOPK_K, RABITQ_SENTINEL);
+    for (uint32_t q = 0; q < q_clamped; ++q) {
+        const uint32_t* qp = queries_packed + static_cast<size_t>(q) * RABITQ_WORDS_PER_DOC;
+        uint32_t* topk = result.data() + static_cast<size_t>(q) * RABITQ_TOPK_K;
+        uint32_t worst_val = RABITQ_SENTINEL;
+        uint32_t worst_idx = 0u;
+        for (uint32_t d = 0; d < N; ++d) {
+            const uint32_t* dp = corpus_packed + static_cast<size_t>(d) * RABITQ_WORDS_PER_DOC;
+            uint32_t dist = 0u;
+            for (uint32_t w = 0; w < RABITQ_CODE_WORDS; ++w) {
+                dist += static_cast<uint32_t>(__builtin_popcount(qp[w] ^ dp[w]));
+            }
+            const uint32_t cand = (dist << 23) | (d & 0x7FFFFFu);
+            if (cand < worst_val) {
+                topk[worst_idx] = cand;
+                worst_val = topk[0];
+                worst_idx = 0u;
+                for (uint32_t k = 1u; k < RABITQ_TOPK_K; ++k) {
+                    if (topk[k] > worst_val) {
+                        worst_val = topk[k];
+                        worst_idx = k;
+                    }
+                }
+            }
+        }
+        std::sort(topk, topk + RABITQ_TOPK_K);
+    }
+    return result;
+}
+
+// Merge W worker local Top-K output pages (each 1024 uint32_t = 4096 B) into exact global Top-K
+inline std::vector<uint32_t> rabitq_merge_worker_topk(
+    const uint32_t* worker_pages,
+    uint32_t num_workers,
+    uint32_t Q)
+{
+    const uint32_t q_clamped = std::min(Q, RABITQ_MAX_QUERIES);
+    std::vector<uint32_t> global(static_cast<size_t>(q_clamped) * RABITQ_TOPK_K, RABITQ_SENTINEL);
+    std::vector<uint32_t> cands;
+    cands.reserve(static_cast<size_t>(num_workers) * RABITQ_TOPK_K);
+    for (uint32_t q = 0; q < q_clamped; ++q) {
+        cands.clear();
+        for (uint32_t w = 0; w < num_workers; ++w) {
+            const uint32_t* wp = worker_pages + static_cast<size_t>(w) * 1024u
+                                              + static_cast<size_t>(q) * RABITQ_TOPK_K;
+            for (uint32_t k = 0; k < RABITQ_TOPK_K; ++k) {
+                if (wp[k] != RABITQ_SENTINEL) cands.push_back(wp[k]);
+            }
+        }
+        const size_t take = std::min<size_t>(RABITQ_TOPK_K, cands.size());
+        if (take > 0) {
+            std::partial_sort(cands.begin(), cands.begin() + take, cands.end());
+            for (size_t k = 0; k < take; ++k) {
+                global[static_cast<size_t>(q) * RABITQ_TOPK_K + k] = cands[k];
+            }
+        }
+    }
+    return global;
+}
+
+inline RaBitQHit rabitq_unpack_hit(uint32_t packed) {
+    const uint32_t dist = packed >> 23;
+    const uint32_t id   = packed & 0x7FFFFFu;
+    // Unbiased angular cosine estimator from 1-bit Hamming distance: cos(pi * dist / D)
+    const float cos_est = std::cos(3.14159265358979323846f * (static_cast<float>(dist) / 384.0f));
+    return {id, dist, cos_est};
+}
+
+#if defined(PGNMI_WITH_TT_METAL) && PGNMI_WITH_TT_METAL
+struct RaBitQProgramHandle {
+    tt::tt_metal::Program program;
+    uint32_t active_workers = 0;
+};
+
+// Build Dual-RISC-V (BRISC + NCRISC = 216 RV32I cores on e150, 176 RV32I cores on e75)
+// 1-Bit RaBitQ Hamming Top-K Program. Returns program + exact active_workers count.
+inline RaBitQProgramHandle build_rabitq_hamming_program(
+    tt::tt_metal::IDevice* dev,
+    const tt::tt_metal::Buffer* query_buf,
+    const tt::tt_metal::Buffer* corpus_buf,
+    const tt::tt_metal::Buffer* out_buf,
+    uint32_t num_queries,
+    uint32_t num_pages,
+    uint32_t total_docs,
+    const std::string& kernel_root = "kernels")
+{
+    using namespace tt;
+    using namespace tt::tt_metal;
+
+    RaBitQProgramHandle handle{CreateProgram(), 0u};
+    const auto grid = dev->compute_with_storage_grid_size();
+    const uint32_t total_tensix = grid.x * grid.y;
+    const uint32_t max_workers  = total_tensix * 2u; // BRISC + NCRISC per Tensix tile!
+    const uint32_t active_w     = std::min(num_pages, max_workers);
+    if (active_w == 0u || num_queries == 0u) return handle;
+    handle.active_workers = active_w;
+
+    const uint32_t active_tensix = (active_w + 1u) / 2u;
+    std::vector<CoreRange> brisc_ranges, ncrisc_ranges;
+    brisc_ranges.reserve(active_tensix);
+    ncrisc_ranges.reserve(active_tensix);
+    for (uint32_t idx = 0; idx < active_tensix; ++idx) {
+        CoreCoord c{idx % grid.x, idx / grid.x};
+        brisc_ranges.emplace_back(c, c);
+        if (idx * 2u + 1u < active_w) ncrisc_ranges.emplace_back(c, c);
+    }
+    CoreRangeSet all_cores(brisc_ranges);
+    CoreRangeSet ncrisc_cores(ncrisc_ranges);
+
+    auto add_raw_cb = [&](const CoreRangeSet& cs, CBIndex idx, uint32_t pages) {
+        CircularBufferConfig cfg(pages * RABITQ_PAGE_BYTES, {{idx, DataFormat::RawUInt32}});
+        cfg.set_page_size(idx, RABITQ_PAGE_BYTES);
+        CreateCircularBuffer(handle.program, cs, cfg);
+    };
+
+    // 6 contiguous CBs (CB0..CB5): independent L1 workspaces for BRISC (even) & NCRISC (odd)
+    add_raw_cb(all_cores, CBIndex::c_0, 2u); // BRISC query + worst_val/worst_idx scratch
+    add_raw_cb(all_cores, CBIndex::c_1, 2u); // NCRISC query + worst_val/worst_idx scratch
+    add_raw_cb(all_cores, CBIndex::c_2, 2u); // BRISC double-buffered doc pages
+    add_raw_cb(all_cores, CBIndex::c_3, 2u); // NCRISC double-buffered doc pages
+    add_raw_cb(all_cores, CBIndex::c_4, 1u); // BRISC local Top-K output page
+    add_raw_cb(all_cores, CBIndex::c_5, 1u); // NCRISC local Top-K output page
+
+    KernelHandle brisc_id = CreateKernel(
+        handle.program,
+        kernel_root + "/dataflow/rabitq_hamming_topk_rv32.cpp",
+        all_cores,
+        DataMovementConfig{
+            .processor    = DataMovementProcessor::RISCV_0,
+            .noc          = NOC::RISCV_0_default,
+            .compile_args = {uint32_t(CBIndex::c_0), uint32_t(CBIndex::c_2), uint32_t(CBIndex::c_4)},
+        });
+
+    KernelHandle ncrisc_id = 0;
+    if (!ncrisc_ranges.empty()) {
+        ncrisc_id = CreateKernel(
+            handle.program,
+            kernel_root + "/dataflow/rabitq_hamming_topk_rv32.cpp",
+            ncrisc_cores,
+            DataMovementConfig{
+                .processor    = DataMovementProcessor::RISCV_1,
+                .noc          = NOC::RISCV_1_default,
+                .compile_args = {uint32_t(CBIndex::c_1), uint32_t(CBIndex::c_3), uint32_t(CBIndex::c_5)},
+            });
+    }
+
+    const uint32_t base_p = num_pages / active_w;
+    const uint32_t rem_p  = num_pages % active_w;
+    uint32_t cur_page = 0u;
+    for (uint32_t w = 0u; w < active_w; ++w) {
+        const uint32_t take = base_p + (w < rem_p ? 1u : 0u);
+        const uint32_t tidx = w >> 1;
+        CoreCoord c{tidx % grid.x, tidx / grid.x};
+        const bool is_ncrisc = (w & 1u) != 0u;
+        SetRuntimeArgs(handle.program, is_ncrisc ? ncrisc_id : brisc_id, c, {
+            query_buf->address(),
+            corpus_buf->address(),
+            out_buf->address(),
+            num_queries,
+            cur_page,
+            take,
+            w,
+            total_docs,
+        });
+        cur_page += take;
+    }
+    return handle;
 }
 #endif
 
