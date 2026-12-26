@@ -10,8 +10,12 @@
 // ============================================================================
 #include "gs_safetensors.hpp"
 #include "gs_wordpiece.hpp"
+#if defined(PGNMI_WITH_TT_METAL) && PGNMI_WITH_TT_METAL
+#include "gs_custom_kernels.hpp"
+#endif
 
 #include <cmath>
+#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -565,6 +569,7 @@ public:
 
     // On-device Batched Dense Similarity Matmul: Q [M, D] @ K^T [D, N] -> [M, N] FP32
     // Pads M and N to multiples of 32 automatically.
+    // Automatically dispatches custom RISC-V L1-Q-cached 2D-partitioned kernel when available!
     std::vector<float> batched_cosine_matmul(
         const float* Q, uint32_t M,
         const float* K, uint32_t N,
@@ -603,8 +608,26 @@ public:
             .to(Layout::TILE).to(dev_, ttnn::DRAM_MEMORY_CONFIG);
 
         auto t0 = Clock::now();
-        Tensor sim_t = ttnn::matmul(q_t, kt_t, false, false, ttnn::DRAM_MEMORY_CONFIG,
-                                    DataType::BFLOAT16, std::nullopt, std::nullopt, attn_cfg_);
+        Tensor sim_t = [&]() {
+#if defined(PGNMI_WITH_TT_METAL) && PGNMI_WITH_TT_METAL
+            const uint32_t Mt = M_pad / 32u, Kt = D_pad / 32u, Nt = N_pad / 32u;
+            const std::string kroot = resolve_kernel_root();
+            if (!kroot.empty() && Kt <= 32u && Nt >= 2u) {
+                Tensor out_t = Tensor::from_vector(
+                    std::vector<bfloat16>(static_cast<size_t>(M_pad) * N_pad, bfloat16(0.0f)),
+                    TensorSpec(ttnn::SimpleShape({1, 1, M_pad, N_pad}),
+                               TensorLayout(DataType::BFLOAT16, PageConfig(Layout::TILE), ttnn::DRAM_MEMORY_CONFIG)))
+                    .to(dev_, ttnn::DRAM_MEMORY_CONFIG);
+                Program prog = pgnmi::kernels::build_cosine_topk_program(
+                    dev_, q_t.buffer(), kt_t.buffer(), out_t.buffer(),
+                    Mt, Kt, Nt, /*apply_thresh=*/false, 0.0f, kroot);
+                EnqueueProgram(dev_->command_queue(), prog, false);
+                return out_t;
+            }
+#endif
+            return ttnn::matmul(q_t, kt_t, false, false, ttnn::DRAM_MEMORY_CONFIG,
+                                DataType::BFLOAT16, std::nullopt, std::nullopt, attn_cfg_);
+        }();
         Tensor sim_rm = ttnn::untilize(sim_t, ttnn::DRAM_MEMORY_CONFIG);
         tt::tt_metal::Finish(dev_->command_queue());
         if (device_ms_out) *device_ms_out = ms_since(t0);
@@ -622,14 +645,97 @@ public:
         return out;
     }
 
-    // On-device Dimensionality Reduction / Domain-Invariant Projection: X [N, D_in] @ P [D_in, D_out] -> L2-norm [N, D_out]
+    static std::string resolve_kernel_root() {
+        for (const char* cand : {"kernels",
+                                 "/home/baruch/programs/tenstorrent-greyskull-dev_20251023_031811/papergraph-nmi_spinoza_1797985506/kernels"}) {
+            if (std::filesystem::exists(std::string(cand) + "/compute/abtt_fused_l2norm_compute.cpp")) {
+                return std::string(cand);
+            }
+        }
+        return {};
+    }
+
+    // On-device Dimensionality Reduction / Domain-Invariant Projection:
+    //   (X - mu) [N, D_in] @ P [D_in, D_out] -> L2-norm [N, D_out]
+    // Automatically dispatches custom RISC-V L1-cached Fused ABTT+L2Norm kernel!
     std::vector<float> project_embeddings(
         const float* X, uint32_t N, uint32_t D_in,
         const float* P, uint32_t D_out,
         bool l2_normalize = true,
-        double* device_ms_out = nullptr)
+        double* device_ms_out = nullptr,
+        const float* mu = nullptr)
     {
-        // Reuse batched_cosine_matmul logic by transposing P [D_in, D_out] -> [D_out, D_in]
+        if (N == 0 || D_in == 0 || D_out == 0) {
+            if (device_ms_out) *device_ms_out = 0.0;
+            return {};
+        }
+#if defined(PGNMI_WITH_TT_METAL) && PGNMI_WITH_TT_METAL
+        const std::string kroot = resolve_kernel_root();
+        const uint32_t M_pad = ((N + 31u) / 32u) * 32u;
+        const uint32_t K_pad = ((D_in + 31u) / 32u) * 32u;
+        const uint32_t N_pad = ((D_out + 31u) / 32u) * 32u;
+        const uint32_t Mt = M_pad / 32u, Kt = K_pad / 32u, Nt = N_pad / 32u;
+        if (l2_normalize && !kroot.empty() && static_cast<uint64_t>(Kt) * Nt <= 256u) {
+            std::lock_guard<std::mutex> lk(dev_mtx_);
+            std::vector<bfloat16> x_buf(static_cast<size_t>(M_pad) * K_pad, bfloat16(0.0f));
+            for (uint32_t r = 0; r < N; ++r)
+                for (uint32_t c = 0; c < D_in; ++c)
+                    x_buf[static_cast<size_t>(r) * K_pad + c] = bfloat16(X[static_cast<size_t>(r) * D_in + c]);
+
+            std::vector<bfloat16> mu_buf(static_cast<size_t>(32u) * K_pad, bfloat16(0.0f));
+            if (mu) {
+                for (uint32_t r = 0; r < 32u; ++r)
+                    for (uint32_t c = 0; c < D_in; ++c)
+                        mu_buf[static_cast<size_t>(r) * K_pad + c] = bfloat16(mu[c]);
+            }
+
+            std::vector<bfloat16> p_buf(static_cast<size_t>(K_pad) * N_pad, bfloat16(0.0f));
+            for (uint32_t r = 0; r < D_in; ++r)
+                for (uint32_t c = 0; c < D_out; ++c)
+                    p_buf[static_cast<size_t>(r) * N_pad + c] = bfloat16(P[static_cast<size_t>(r) * D_out + c]);
+
+            Tensor x_t = Tensor::from_vector(
+                std::move(x_buf),
+                TensorSpec(ttnn::SimpleShape({1, 1, M_pad, K_pad}),
+                           TensorLayout(DataType::BFLOAT16, PageConfig(Layout::ROW_MAJOR), MemoryConfig{})))
+                .to(Layout::TILE).to(dev_, ttnn::DRAM_MEMORY_CONFIG);
+            Tensor mu_t = Tensor::from_vector(
+                std::move(mu_buf),
+                TensorSpec(ttnn::SimpleShape({1, 1, 32u, K_pad}),
+                           TensorLayout(DataType::BFLOAT16, PageConfig(Layout::ROW_MAJOR), MemoryConfig{})))
+                .to(Layout::TILE).to(dev_, ttnn::DRAM_MEMORY_CONFIG);
+            Tensor p_t = Tensor::from_vector(
+                std::move(p_buf),
+                TensorSpec(ttnn::SimpleShape({1, 1, K_pad, N_pad}),
+                           TensorLayout(DataType::BFLOAT16, PageConfig(Layout::ROW_MAJOR), MemoryConfig{})))
+                .to(Layout::TILE).to(dev_, ttnn::DRAM_MEMORY_CONFIG);
+            Tensor out_t = Tensor::from_vector(
+                std::vector<bfloat16>(static_cast<size_t>(M_pad) * N_pad, bfloat16(0.0f)),
+                TensorSpec(ttnn::SimpleShape({1, 1, M_pad, N_pad}),
+                           TensorLayout(DataType::BFLOAT16, PageConfig(Layout::TILE), ttnn::DRAM_MEMORY_CONFIG)))
+                .to(dev_, ttnn::DRAM_MEMORY_CONFIG);
+
+            auto t0 = Clock::now();
+            Program prog = pgnmi::kernels::build_abtt_l2norm_program(
+                dev_, x_t.buffer(), mu_t.buffer(), p_t.buffer(), out_t.buffer(),
+                Mt, Kt, Nt, kroot);
+            EnqueueProgram(dev_->command_queue(), prog, false);
+            Tensor out_rm = ttnn::untilize(out_t, ttnn::DRAM_MEMORY_CONFIG);
+            tt::tt_metal::Finish(dev_->command_queue());
+            if (device_ms_out) *device_ms_out = ms_since(t0);
+
+            auto raw = out_rm.cpu().to_vector<bfloat16>();
+            x_t.deallocate(true); mu_t.deallocate(true); p_t.deallocate(true);
+            out_t.deallocate(true); out_rm.deallocate(true);
+
+            std::vector<float> out(static_cast<size_t>(N) * D_out);
+            for (uint32_t r = 0; r < N; ++r)
+                for (uint32_t c = 0; c < D_out; ++c)
+                    out[static_cast<size_t>(r) * D_out + c] = raw[static_cast<size_t>(r) * N_pad + c].to_float();
+            return out;
+        }
+#endif
+        // Fallback: transpose P [D_in, D_out] -> [D_out, D_in] and run batched matmul
         std::vector<float> pt(static_cast<size_t>(D_out) * D_in);
         for (uint32_t r = 0; r < D_in; ++r)
             for (uint32_t c = 0; c < D_out; ++c)

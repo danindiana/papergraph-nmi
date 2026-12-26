@@ -43,8 +43,8 @@ bin:
 bin/bench_phase1_encoders: src/bench_phase1_encoders.cpp include/gs_bert_encoder.hpp include/gs_safetensors.hpp include/gs_wordpiece.hpp | bin
 	$(CXX) $(CXXFLAGS) -o $@ src/bench_phase1_encoders.cpp $(LDFLAGS)
 
-bin/gs_nmi_coprocessor: src/gs_nmi_coprocessor.cpp include/gs_bert_encoder.hpp include/gs_safetensors.hpp include/gs_wordpiece.hpp | bin
-	$(CXX) $(CXXFLAGS) -o $@ src/gs_nmi_coprocessor.cpp $(LDFLAGS)
+bin/gs_nmi_coprocessor: src/gs_nmi_coprocessor.cpp include/gs_bert_encoder.hpp include/gs_custom_kernels.hpp include/gs_safetensors.hpp include/gs_wordpiece.hpp | bin
+	$(CXX) $(CXXFLAGS) -mf16c -DPGNMI_WITH_TT_METAL=1 -o $@ src/gs_nmi_coprocessor.cpp $(LDFLAGS)
 
 # Portable C++20 AVX2/F16C/FMA custom-kernel parity + SIMD benchmark (no tt-metal required)
 bin/bench_custom_kernels: src/bench_custom_kernels.cpp include/gs_abtt_simd.hpp include/gs_custom_kernels.hpp | bin
