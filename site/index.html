@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PaperGraph NMI — Dual Tenstorrent Grayskull Neural Mechanism Index</title>
+  <meta name="description" content="Dual Tenstorrent Grayskull (e150 + e75) Neural Mechanism Index Coprocessor, 6 Custom RISC-V Tensix Kernels, and Zero-Dependency Rust AVX2/F16C SIMD Vector Engine." />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self';" />
+  <link rel="icon" type="image/svg+xml" href="assets/logo.svg" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="#top">
+        <img src="assets/logo.png" alt="PaperGraph NMI logo" width="34" height="34" />
+        <span>PaperGraph <strong>NMI</strong></span>
+        <span class="ver-pill">v2.2.0</span>
+      </a>
+      <nav class="nav">
+        <a href="#pareto">Pareto Explorer</a>
+        <a href="#diagrams">Architecture Diagrams</a>
+        <a href="#kernels">Custom Kernels</a>
+        <a href="#quickstart">Quickstart &amp; MCP</a>
+        <a class="btn-gh" href="https://github.com/danindiana/papergraph-nmi" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero wrap">
+      <div class="hero-logo-wrap">
+        <img class="hero-logo" src="assets/logo.png" alt="PaperGraph NMI Emblem" width="144" height="144" />
+      </div>
+      <div class="hero-copy">
+        <p class="kicker">Dual Tenstorrent Grayskull e150 + e75 · 196 Tensix Cores · Zero-Dep Rust &amp; C++20</p>
+        <h1>Silicon-Accelerated Neural Mechanism Index for Scientific Discovery</h1>
+        <p class="lead">
+          Dedicated Dual Grayskull neural coprocessor, 6 custom bare-metal RISC-V Tensix kernels, and a zero-copy
+          POSIX <code>mmap</code> AVX2/F16C Rust vector &amp; MCP engine indexing <strong>439,667 vectors</strong> across
+          7 semantic spaces for <strong>4.81 Wh ($0.00058)</strong> while leaving host NVIDIA GPUs 100% free.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="https://github.com/danindiana/papergraph-nmi/releases" target="_blank" rel="noopener noreferrer">Download v2.2.0 Binaries</a>
+          <a class="btn btn-ghost" href="#pareto">Explore Live Benchmarks</a>
+          <a class="btn btn-ghost" href="https://github.com/danindiana/papergraph-nmi" target="_blank" rel="noopener noreferrer">View Source</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="kpis wrap" aria-label="Headline verified benchmarks">
+      <div class="kpi-card">
+        <div class="kpi-val">4,130 pass/s</div>
+        <div class="kpi-lbl">Dual Grayskull Throughput</div>
+        <div class="kpi-sub">23.1 mJ/emb · 2.28× greener than RTX 3080</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">0.9147 AUROC</div>
+        <div class="kpi-lbl">ABTT Cross-Domain NMI</div>
+        <div class="kpi-sub">vs 0.4693 lexical · +3.7× pos/neg separation</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">2.24 ms</div>
+        <div class="kpi-lbl">Rust AVX2/F16C Top-K</div>
+        <div class="kpi-sub">34.3 GB/s · 30.4× faster than NumPy (100K×384)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">439,667</div>
+        <div class="kpi-lbl">Vectors / 4.81 Wh</div>
+        <div class="kpi-sub">7 spaces · 622.5 MB f16 · 0 PCIe AER errors</div>
+      </div>
+    </section>
+
+    <section class="section wrap" id="pareto">
+      <div class="sec-head">
+        <h2>Interactive Grayskull Encoder Pareto &amp; Precision Ablation Explorer</h2>
+        <div class="filter-group" id="paretoFilters" role="group" aria-label="Filter benchmark rows">
+          <button class="chip is-active" data-filter="all" type="button">All Configurations</button>
+          <button class="chip" data-filter="384d" type="button">384-d Production Tier</button>
+          <button class="chip" data-filter="768d" type="button">768-d Precision Ablation</button>
+          <button class="chip" data-filter="hw" type="button">Cross-Hardware Baseline</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table" id="paretoTable">
+          <thead>
+            <tr>
+              <th>Model / Hardware</th>
+              <th>Precision</th>
+              <th>Throughput (pass/s)</th>
+              <th>Energy (mJ/emb)</th>
+              <th>ABTT AUROC</th>
+              <th>Pos-Neg Sep (Δ)</th>
+              <th>440K Slab</th>
+            </tr>
+          </thead>
+          <tbody id="paretoBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="section wrap" id="diagrams">
+      <div class="sec-head">
+        <h2>Architecture, Custom Kernel &amp; Geometry Diagrams</h2>
+        <p class="sec-sub">Click any diagram to inspect at full 2× Retina resolution.</p>
+      </div>
+      <div class="gallery" id="diagramGallery">
+        <figure class="gal-card"><button class="gal-btn" type="button" data-src="diagrams/01_dual_grayskull_silicon_pipeline.png" data-title="01 · Dual Grayskull Silicon Transformer Pipeline"><img src="diagrams/01_dual_grayskull_silicon_pipeline.png" alt="Dual Grayskull Silicon Transformer Pipeline" loading="lazy" /><span>01 · Dual Grayskull Silicon Pipeline (196 Cores)</span></button></figure>
+        <figure class="gal-card"><button class="gal-btn" type="button" data-src="diagrams/02_custom_tensix_abtt_l2norm_kernel.png" data-title="02 · Custom Grayskull RISC-V Tensix Kernel (ABTT + L2-Norm)"><img src="diagrams/02_custom_tensix_abtt_l2norm_kernel.png" alt="Custom Tensix Kernel" loading="lazy" /><span>02 · Custom Bare-Metal RISC-V Tensix Kernel</span></button></figure>
+        <figure class="gal-card"><button class="gal-btn" type="button" data-src="diagrams/03_seven_space_nmi_geometry.png" data-title="03 · Seven Persistent Semantic Spaces & ABTT Geometry"><img src="diagrams/03_seven_space_nmi_geometry.png" alt="Seven Space NMI Geometry" loading="lazy" /><span>03 · 7-Space Index &amp; ABTT Cone Debiasing</span></button></figure>
+        <figure class="gal-card"><button class="gal-btn" type="button" data-src="diagrams/04_polyglot_rust_cpp_migration.png" data-title="04 · Python -> Rust SIMD -> C++20 -> Tensix Kernels"><img src="diagrams/04_polyglot_rust_cpp_migration.png" alt="Polyglot Migration Architecture" loading="lazy" /><span>04 · Polyglot Rust/C++20 Migration (30.4×)</span></button></figure>
+        <figure class="gal-card"><button class="gal-btn" type="button" data-src="diagrams/05_hybrid_mcp_retrieval_pipeline.png" data-title="05 · End-to-End Hybrid Neural-Symbolic PGIS MCP Workflow"><img src="diagrams/05_hybrid_mcp_retrieval_pipeline.png" alt="Hybrid MCP Workflow" loading="lazy" /><span>05 · 25-Tool Hybrid PGIS MCP Workflow</span></button></figure>
+        <figure class="gal-card"><button class="gal-btn" type="button" data-src="diagrams/06_encoder_pareto_precision_ablation.png" data-title="06 · Grayskull Encoder Pareto Frontier & Precision Ablation"><img src="diagrams/06_encoder_pareto_precision_ablation.png" alt="Encoder Pareto and Precision Ablation" loading="lazy" /><span>06 · Encoder Pareto &amp; BF16 Rescue Ablation</span></button></figure>
+      </div>
+    </section>
+
+    <section class="section wrap" id="kernels">
+      <div class="sec-head">
+        <h2>6 Custom Grayskull RISC-V Tensix Kernels &amp; 10/10 Adversarial Hardening</h2>
+      </div>
+      <div class="grid-3">
+        <div class="info-card">
+          <h3>Fused ABTT + SFPU L2-Norm</h3>
+          <p><code>reader_abtt_l2norm.cpp</code> + <code>abtt_fused_l2norm_compute.cpp</code> + <code>writer_abtt_l2norm.cpp</code> execute <code>(X - μ) @ P_nmi</code> + SFPU <code>sqrt/recip</code> unit scaling strictly in L1 SRAM (<code>mean_cos = 0.99999</code>).</p>
+        </div>
+        <div class="info-card">
+          <h3>Cosine + SFPU Floor &amp; Fused Pool</h3>
+          <p><code>reader_cosine_topk.cpp</code> + <code>cosine_topk_score_compute.cpp</code> fuse <code>ReLU(Q@K^T - τ)</code> (<code>err = 0.00000</code>), while <code>fused_mean_pool_l2norm_compute.cpp</code> pools &amp; normalizes in L1 (<code>min_cos = 0.999995</code>).</p>
+        </div>
+        <div class="info-card">
+          <h3>Zero-Copy Mmap &amp; 10/10 Audit Fixes</h3>
+          <p>Zero-dependency Rust POSIX <code>mmap</code> (<code>33.4 GB/s</code>), native <code>pgnmi mcp</code> stdio server, and 10/10 adversarial fixes (f16 carry, SafeTensors OOB, <code>cb_scaler</code> deadlock, CRLF, <code>O_EXCL</code>, ASan/UBSan).</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section wrap" id="quickstart">
+      <div class="sec-head">
+        <h2>Quickstart: Rust CLI, Native MCP Server &amp; C++20 Verifier</h2>
+      </div>
+      <div class="code-card">
+        <div class="code-head">
+          <span>Build &amp; Benchmark (Linux / macOS — Zero External Rust Crates)</span>
+          <button class="copy-btn" type="button" data-copy-target="qsCode">Copy</button>
+        </div>
+        <pre id="qsCode"><code>git clone https://github.com/danindiana/papergraph-nmi.git
+cd papergraph-nmi
+
+# 1. Build zero-dependency Rust core, CLI &amp; C-ABI shared lib (3s)
+(cd rust &amp;&amp; cargo test --workspace &amp;&amp; cargo build --release --workspace)
+
+# 2. Run zero-copy POSIX mmap AVX2/F16C benchmark &amp; 46-pair Phase VI evaluator
+./rust/target/release/pgnmi bench-mmap --rows 100000 --dim 384 --threads 8
+./rust/target/release/pgnmi eval-pairs benchmarks/phase6_discovery_eval.json
+
+# 3. Start native Rust JSON-RPC 2.0 MCP stdio server (7 tools + 2 resources)
+./rust/target/release/pgnmi mcp --url http://127.0.0.1:8889
+
+# 4. Verify C++20 custom Tensix kernel parity &amp; ASan/UBSan adversarial fuzz suite
+make kernels-bench &amp;&amp; make test-adversarial</code></pre>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="lightbox" class="lightbox" aria-labelledby="lbTitle">
+    <div class="lb-head">
+      <strong id="lbTitle">Diagram Preview</strong>
+      <button id="lbClose" class="btn btn-ghost" type="button">Close ×</button>
+    </div>
+    <div class="lb-body"><img id="lbImg" src="" alt="Expanded diagram" /></div>
+  </dialog>
+
+  <footer class="footer wrap">
+    <span>© 2026 PaperGraph NMI Contributors · MIT License</span>
+    <a href="https://github.com/danindiana/papergraph-nmi" target="_blank" rel="noopener noreferrer">github.com/danindiana/papergraph-nmi</a>
+  </footer>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

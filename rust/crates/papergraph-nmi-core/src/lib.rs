@@ -11,6 +11,7 @@ pub mod ffi;
 pub mod fusion;
 pub mod graph;
 pub mod indexer;
+pub mod mcp;
 pub mod store;
 pub mod watchdog;
 
@@ -282,5 +283,68 @@ mod tests {
         assert_eq!((mined[0].src_idx, mined[0].dst_idx), (0, 2));
         assert!(mined[0].combined_score > 1.0);
         assert!(token_jaccard("softmax exponential norm", "boltzmann exponential norm") > 0.4);
+    }
+
+    #[test]
+    fn zero_copy_mmap_slab_and_native_mcp_server() {
+        use crate::mcp::handle_mcp_line;
+        use crate::store::MmapF16Slab;
+
+        // 1. Write & zero-copy POSIX mmap search over float16 slab
+        let dim = 384;
+        let n_rows = 512;
+        let mut q: Vec<f32> = (0..dim).map(|i| ((i as f32) * 0.05).sin()).collect();
+        assert!(l2_normalize(&mut q));
+        let mut rows = vec![0.0f32; n_rows * dim];
+        rows[250 * dim..251 * dim].copy_from_slice(&q);
+        let slab = F16Slab::from_f32_rows(&rows, dim).unwrap();
+        let path = std::env::temp_dir().join(format!("pgnmi_mmap_{}.f16", std::process::id()));
+        slab.write_atomic(&path).unwrap();
+
+        let mm = MmapF16Slab::open(&path, dim).unwrap();
+        assert_eq!(mm.count, n_rows);
+        let hits = mm.search_topk(&q, 5, -1.0, 4);
+        assert_eq!(hits[0].row_idx, 250);
+        assert!(hits[0].score > 0.998);
+        drop(mm);
+        let _ = std::fs::remove_file(&path);
+
+        // 2. Native Rust MCP JSON-RPC 2.0 protocol + adversarial DoS guard
+        let r_init = handle_mcp_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#, "http://127.0.0.1:8889", "").unwrap();
+        assert!(r_init.contains("papergraph-nmi-rs"));
+        let r_list = handle_mcp_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, "http://127.0.0.1:8889", "").unwrap();
+        assert!(r_list.contains("nmi_eval_roc_auc") && r_list.contains("nmi_strip_domain_jargon"));
+        assert!(!r_list.contains('\n'), "NDJSON MCP responses must not contain embedded newlines");
+        // Adversarial spoofed key embedded inside user string value must not hijack JSON-RPC method!
+        let r_spoof = handle_mcp_line(
+            r#"{"jsonrpc":"2.0","id":6,"params":{"name":"nmi_strip_domain_jargon","arguments":{"text":"\"method\":\"evil\" Statistical Physics Boltzmann"}},"method":"tools/call"}"#,
+            "http://127.0.0.1:8889",
+            "",
+        ).unwrap();
+        assert!(r_spoof.contains("Boltzmann") && !r_spoof.contains("-32601"));
+        let r_strip = handle_mcp_line(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nmi_strip_domain_jargon","arguments":{"text":"Statistical Physics Boltzmann vs Machine Learning Softmax"}}}"#,
+            "http://127.0.0.1:8889",
+            "",
+        ).unwrap();
+        assert!(r_strip.contains("Boltzmann") && !r_strip.to_ascii_lowercase().contains("statistical physics"));
+        let r_auc = handle_mcp_line(
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"nmi_eval_roc_auc","arguments":{"pos":[0.9,0.85],"neg":[0.4,0.5]}}}"#,
+            "http://127.0.0.1:8889",
+            "",
+        ).unwrap();
+        assert!(r_auc.contains("1.000000"));
+        let r_res = handle_mcp_line(
+            r#"{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"nmi://benchmarks/pareto"}}"#,
+            "http://127.0.0.1:8889",
+            "",
+        ).unwrap();
+        assert!(r_res.contains("0.9147"));
+        // Notification has no id -> returns None
+        assert!(handle_mcp_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, "http://127.0.0.1:8889", "").is_none());
+        // Oversized > 1 MiB frame cleanly rejected with -32600
+        let huge = format!("{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"{}\"}}", "a".repeat(1_100_000));
+        let r_dos = handle_mcp_line(&huge, "http://127.0.0.1:8889", "").unwrap();
+        assert!(r_dos.contains("-32600"));
     }
 }

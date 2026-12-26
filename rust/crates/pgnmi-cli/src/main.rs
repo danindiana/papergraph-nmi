@@ -6,9 +6,10 @@
 use papergraph_nmi::abtt::{apply_abtt_l2norm, fit_abtt};
 use papergraph_nmi::coprocessor::CoprocessorClient;
 use papergraph_nmi::f16_simd::{f32_to_f16, has_avx2_f16c_fma, l2_normalize};
-use papergraph_nmi::fusion::eval_roc_auc;
+use papergraph_nmi::fusion::{eval_phase6_pairs_json, eval_roc_auc};
 use papergraph_nmi::indexer::{chunk_paper_sections, strip_domain_jargon_full};
-use papergraph_nmi::store::{inspect_index_dir, search_f16_slice_topk};
+use papergraph_nmi::mcp::serve_stdio;
+use papergraph_nmi::store::{inspect_index_dir, search_f16_slice_topk, F16Slab, MmapF16Slab};
 use papergraph_nmi::watchdog::{evaluate_watchdog, HardwareSnapshot, Severity};
 use std::env;
 use std::path::Path;
@@ -17,13 +18,17 @@ use std::time::Instant;
 
 fn print_usage() {
     eprintln!(
-        "pgnmi v2.0.0 — PaperGraph NMI Native Rust CLI (Dual Tenstorrent Grayskull)\n\
+        "pgnmi v2.2.0 — PaperGraph NMI Native Rust CLI & MCP Server (Dual Tenstorrent Grayskull)\n\
          \n\
          USAGE:\n\
          \x20 pgnmi health [--url http://127.0.0.1:8889]\n\
          \x20 pgnmi telemetry [--url http://127.0.0.1:8889] [--token TOKEN]\n\
+         \x20 pgnmi embed --text \"...\" [--url http://127.0.0.1:8889] [--token TOKEN]\n\
+         \x20 pgnmi mcp [--url http://127.0.0.1:8889] [--token TOKEN]\n\
          \x20 pgnmi bench-simd [--rows 100000] [--dim 384] [--threads 8]\n\
+         \x20 pgnmi bench-mmap [--rows 100000] [--dim 384] [--threads 8]\n\
          \x20 pgnmi bench-abtt [--rows 4096] [--dim 384] [--threads 8]\n\
+         \x20 pgnmi eval-pairs <benchmarks/phase6_discovery_eval.json>\n\
          \x20 pgnmi eval-auc --pos 0.91,0.85,0.80 --neg 0.42,0.55,0.61\n\
          \x20 pgnmi store-info <INDEX_DIR>\n\
          \x20 pgnmi strip-jargon <TEXT>\n\
@@ -38,6 +43,13 @@ fn arg_val(args: &[String], flag: &str) -> Option<String> {
         .map(|w| w[1].clone())
 }
 
+fn resolve_token(args: &[String]) -> String {
+    arg_val(args, "--token")
+        .or_else(|| env::var("PGIS_NMI_COPROCESSOR_TOKEN").ok())
+        .or_else(|| env::var("PGNMI_COPROCESSOR_TOKEN").ok())
+        .unwrap_or_default()
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
@@ -49,9 +61,7 @@ fn main() -> ExitCode {
         "health" => {
             let url = arg_val(&args, "--url")
                 .unwrap_or_else(|| "http://127.0.0.1:8889".to_string());
-            let token = arg_val(&args, "--token")
-                .or_else(|| env::var("PGIS_NMI_COPROCESSOR_TOKEN").ok())
-                .unwrap_or_default();
+            let token = resolve_token(&args);
             match CoprocessorClient::new(&url, token, 5).and_then(|c| c.health()) {
                 Ok((status, body)) => {
                     println!("HTTP {status}: {body}");
@@ -66,9 +76,7 @@ fn main() -> ExitCode {
         "telemetry" => {
             let url = arg_val(&args, "--url")
                 .unwrap_or_else(|| "http://127.0.0.1:8889".to_string());
-            let token = arg_val(&args, "--token")
-                .or_else(|| env::var("PGIS_NMI_COPROCESSOR_TOKEN").ok())
-                .unwrap_or_default();
+            let token = resolve_token(&args);
             match CoprocessorClient::new(&url, token, 5).and_then(|c| c.telemetry()) {
                 Ok((status, body)) => {
                     println!("HTTP {status}: {body}");
@@ -76,6 +84,119 @@ fn main() -> ExitCode {
                 }
                 Err(e) => {
                     eprintln!("Telemetry check failed ({url}): {e}");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        "embed" => {
+            let url = arg_val(&args, "--url")
+                .unwrap_or_else(|| "http://127.0.0.1:8889".to_string());
+            let token = arg_val(&args, "--token")
+                .or_else(|| env::var("PGIS_NMI_COPROCESSOR_TOKEN").ok())
+                .or_else(|| env::var("PGNMI_COPROCESSOR_TOKEN").ok())
+                .unwrap_or_default();
+            let text = arg_val(&args, "--text")
+                .unwrap_or_else(|| "Softmax exponential-family normalization maps logits onto the simplex.".to_string());
+            match CoprocessorClient::new(&url, token, 15)
+                .and_then(|c| c.embed_texts_json(&[text.as_str()], 128, "", "f16_b64"))
+            {
+                Ok((status, body)) => {
+                    println!("HTTP {status}: {}", body.chars().take(240).collect::<String>());
+                    if status == 200 { ExitCode::SUCCESS } else { ExitCode::from(1) }
+                }
+                Err(e) => {
+                    eprintln!("Embed call failed ({url}): {e}");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        "mcp" => {
+            let url = arg_val(&args, "--url")
+                .unwrap_or_else(|| "http://127.0.0.1:8889".to_string());
+            let token = arg_val(&args, "--token")
+                .or_else(|| env::var("PGIS_NMI_COPROCESSOR_TOKEN").ok())
+                .or_else(|| env::var("PGNMI_COPROCESSOR_TOKEN").ok())
+                .unwrap_or_default();
+            match serve_stdio(&url, &token) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("MCP stdio error: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        "bench-mmap" => {
+            let rows: usize = arg_val(&args, "--rows").and_then(|v| v.parse().ok()).unwrap_or(100_000);
+            let dim: usize = arg_val(&args, "--dim").and_then(|v| v.parse().ok()).unwrap_or(384);
+            let threads: usize = arg_val(&args, "--threads").and_then(|v| v.parse().ok()).unwrap_or(8);
+            let mut q: Vec<f32> = (0..dim).map(|i| ((i as f32) * 0.043).sin()).collect();
+            l2_normalize(&mut q);
+            let mut data = vec![0u16; rows * dim];
+            let target = rows / 2;
+            for (c, &qv) in q.iter().enumerate() {
+                data[target * dim + c] = f32_to_f16(qv);
+            }
+            let slab = F16Slab { count: rows, dim, data };
+            let tmp = env::temp_dir().join(format!("pgnmi_bench_mmap_{}.f16", std::process::id()));
+            if let Err(e) = slab.write_atomic(&tmp) {
+                eprintln!("Failed to write temp slab: {e}");
+                return ExitCode::from(1);
+            }
+            drop(slab);
+            let mm = match MmapF16Slab::open(&tmp, dim) {
+                Ok(m) => m,
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    eprintln!("Mmap open failed: {e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let _ = mm.search_topk(&q, 10, -1.0, threads);
+            let iters = 20;
+            let t0 = Instant::now();
+            let mut hits = Vec::new();
+            for _ in 0..iters {
+                hits = mm.search_topk(&q, 10, -1.0, threads);
+            }
+            let avg_ms = (t0.elapsed().as_secs_f64() * 1000.0) / (iters as f64);
+            let gbps = (((rows * dim * 2) as f64) / (avg_ms * 1e-3)) / 1e9;
+            println!(
+                "Zero-Copy POSIX Mmap Top-K ({rows} x {dim} f16, threads={threads}, avx2_f16c={}): \
+                 {avg_ms:.3} ms/query ({gbps:.2} GB/s) | top1=row #{} score={:.4}",
+                has_avx2_f16c_fma(),
+                hits[0].row_idx,
+                hits[0].score
+            );
+            drop(mm);
+            let _ = std::fs::remove_file(&tmp);
+            ExitCode::SUCCESS
+        }
+        "eval-pairs" => {
+            let path = args
+                .get(1)
+                .map(|s| s.as_str())
+                .unwrap_or("benchmarks/phase6_discovery_eval.json");
+            match std::fs::read_to_string(path) {
+                Ok(raw) => match eval_phase6_pairs_json(&raw) {
+                    Some(s) => {
+                        println!(
+                            "Phase VI 46-Pair Evaluation ({path}):\n\
+                             \x20 All pairs (n={}):      NMI AUROC={:.4} (pos={:.4}, neg={:.4}, sep={:+.4})\n\
+                             \x20 Distinct pairs (n={}): NMI AUROC={:.4} | Mech AUROC={:.4} | Lexical AUROC={:.4}",
+                            s.total_pairs,
+                            s.all_nmi.auroc, s.all_nmi.mean_pos, s.all_nmi.mean_neg, s.all_nmi.separation,
+                            s.distinct_pairs,
+                            s.distinct_nmi.auroc, s.distinct_mech.auroc, s.distinct_lexical.auroc
+                        );
+                        ExitCode::SUCCESS
+                    }
+                    None => {
+                        eprintln!("Could not parse pair_details from {path}");
+                        ExitCode::from(1)
+                    }
+                },
+                Err(e) => {
+                    eprintln!("Cannot read {path}: {e}");
                     ExitCode::from(2)
                 }
             }

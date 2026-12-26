@@ -14,7 +14,32 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+#[cfg(unix)]
+use std::os::unix::io::AsRawFd;
+
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(unix)]
+mod posix_mmap {
+    use std::ffi::c_void;
+    pub const PROT_READ: i32 = 1;
+    pub const MAP_PRIVATE: i32 = 2;
+    pub const MAP_FAILED: *mut c_void = !0usize as *mut c_void;
+
+    extern "C" {
+        pub fn mmap(
+            addr: *mut c_void,
+            length: usize,
+            prot: i32,
+            flags: i32,
+            fd: i32,
+            offset: isize,
+        ) -> *mut c_void;
+        pub fn munmap(addr: *mut c_void, length: usize) -> i32;
+    }
+}
 
 pub const MAX_MMAP_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub const MAX_DIM: usize = 16_384;
@@ -167,6 +192,162 @@ impl F16Slab {
         num_threads: usize,
     ) -> Vec<SearchHit> {
         search_f16_slice_topk(&self.data, self.count, self.dim, query_raw, top_k, min_score, num_threads)
+    }
+}
+
+/// Zero-copy read-only POSIX `mmap` float16 vector slab (falls back to heap buffer on non-Unix).
+/// Eliminates full-slab heap allocation when serving 622+ MB multi-space NMI indexes.
+pub struct MmapF16Slab {
+    pub count: usize,
+    pub dim: usize,
+    #[cfg(unix)]
+    ptr: *mut std::ffi::c_void,
+    #[cfg(unix)]
+    map_len: usize,
+    #[cfg(not(unix))]
+    fallback: Vec<u16>,
+}
+
+// SAFETY: Mapping is read-only (`PROT_READ | MAP_PRIVATE`) and immutable for the lifetime of `self`.
+#[cfg(unix)]
+unsafe impl Send for MmapF16Slab {}
+#[cfg(unix)]
+unsafe impl Sync for MmapF16Slab {}
+
+impl MmapF16Slab {
+    pub fn open(path: &Path, dim: usize) -> io::Result<Self> {
+        if dim == 0 || dim > MAX_DIM {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid dim"));
+        }
+        let bytes_len = validate_regular_slab(path)? as usize;
+        let row_bytes = dim
+            .checked_mul(2)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "dim overflow"))?;
+        let count = bytes_len / row_bytes;
+        let used_bytes = count
+            .checked_mul(row_bytes)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "slab byte overflow"))?;
+
+        #[cfg(unix)]
+        {
+            if used_bytes == 0 {
+                return Ok(Self {
+                    count: 0,
+                    dim,
+                    ptr: std::ptr::null_mut(),
+                    map_len: 0,
+                });
+            }
+            let lstat_meta = fs::symlink_metadata(path)?;
+            let file = File::open(path)?;
+            let fstat_meta = file.metadata()?;
+            // Close TOCTOU symlink-swap window: verify opened fd matches lstat inode & device
+            if !fstat_meta.is_file()
+                || fstat_meta.dev() != lstat_meta.dev()
+                || fstat_meta.ino() != lstat_meta.ino()
+                || fstat_meta.len() > MAX_MMAP_BYTES
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "TOCTOU mismatch or invalid slab inode on open",
+                ));
+            }
+            // SAFETY: File is validated as a regular file <= 4 GiB, mapped read-only MAP_PRIVATE,
+            // and page-aligned (always >= 2-byte aligned for u16 on little-endian targets).
+            let ptr = unsafe {
+                posix_mmap::mmap(
+                    std::ptr::null_mut(),
+                    used_bytes,
+                    posix_mmap::PROT_READ,
+                    posix_mmap::MAP_PRIVATE,
+                    file.as_raw_fd(),
+                    0,
+                )
+            };
+            if ptr == posix_mmap::MAP_FAILED || ptr.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            if !(ptr as usize).is_multiple_of(std::mem::align_of::<u16>()) {
+                unsafe {
+                    posix_mmap::munmap(ptr, used_bytes);
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Unaligned mmap address for u16 slab",
+                ));
+            }
+            Ok(Self {
+                count,
+                dim,
+                ptr,
+                map_len: used_bytes,
+            })
+        }
+
+        #[cfg(not(unix))]
+        {
+            let slab = F16Slab::load_file(path, dim)?;
+            Ok(Self {
+                count: slab.count,
+                dim: slab.dim,
+                fallback: slab.data,
+            })
+        }
+    }
+
+    /// Borrow the underlying zero-copy `&[u16]` slice directly from the page cache.
+    #[cfg(all(unix, target_endian = "little"))]
+    pub fn as_u16_slice(&self) -> &[u16] {
+        if self.count == 0 || self.ptr.is_null() {
+            return &[];
+        }
+        // SAFETY: `ptr` is valid for `map_len >= count * dim * 2` read-only bytes and 2-byte aligned.
+        unsafe { std::slice::from_raw_parts(self.ptr as *const u16, self.count * self.dim) }
+    }
+
+    #[cfg(not(all(unix, target_endian = "little")))]
+    pub fn as_u16_slice(&self) -> &[u16] {
+        #[cfg(not(unix))]
+        {
+            &self.fallback
+        }
+        #[cfg(unix)]
+        {
+            &[]
+        }
+    }
+
+    /// Execute parallel AVX2/F16C Top-K exact cosine search directly over zero-copy mmap pages.
+    pub fn search_topk(
+        &self,
+        query_raw: &[f32],
+        top_k: usize,
+        min_score: f32,
+        num_threads: usize,
+    ) -> Vec<SearchHit> {
+        search_f16_slice_topk(
+            self.as_u16_slice(),
+            self.count,
+            self.dim,
+            query_raw,
+            top_k,
+            min_score,
+            num_threads,
+        )
+    }
+}
+
+#[cfg(unix)]
+impl Drop for MmapF16Slab {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() && self.map_len > 0 {
+            // SAFETY: `ptr` and `map_len` came directly from a successful `mmap` call.
+            unsafe {
+                posix_mmap::munmap(self.ptr, self.map_len);
+            }
+            self.ptr = std::ptr::null_mut();
+            self.map_len = 0;
+        }
     }
 }
 

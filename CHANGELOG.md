@@ -2,6 +2,27 @@
 
 All notable changes to **PaperGraph NMI** are documented in this file.
 
+## [2.2.0] — 2026-12-26
+
+### Added
+- **Zero-Copy POSIX `mmap` Float16 Slab Engine (`MmapF16Slab` in `rust/.../store.rs`):**
+  - Zero-dependency POSIX `mmap`/`munmap` read-only slab mapping with `lstat`+`fstat` `(dev, ino)` TOCTOU symlink-swap protection (`2.30 ms` / `33.40 GB/s` on `100K × 384`, zero heap copy of 622 MB slabs).
+- **Native Rust MCP JSON-RPC 2.0 `stdio` Server (`pgnmi mcp` in `rust/.../mcp.rs`):**
+  - Single-binary `~500 KB` MCP server exposing 7 tools (`nmi_coprocessor_health`, `nmi_coprocessor_telemetry`, `nmi_embed_texts`, `nmi_strip_domain_jargon`, `nmi_token_jaccard`, `nmi_eval_roc_auc`, `nmi_watchdog_eval`) and 2 resources (`nmi://architecture/overview`, `nmi://benchmarks/pareto`) with 1 MiB DoS cap, single-line NDJSON framing, and string-aware JSON key parsing.
+- **Native Rust 46-Pair Phase VI Evaluator (`pgnmi eval-pairs`):**
+  - Reproduces `Distinct AUROC = 0.9120` (NMI) vs `0.8093` (Mech) vs `0.4693` (Lexical) natively in `< 1 ms`.
+- **Multi-Arch Release Pipeline, Dockerfile & Interactive GitHub Pages Showcase:**
+  - `.github/workflows/release.yml` (`linux-x86_64`, `linux-aarch64`, `macos-arm64`), `Dockerfile`, and `site/` deployed via `.github/workflows/pages.yml` (`https://danindiana.github.io/papergraph-nmi/`).
+- **Live Hardened Coprocessor Rollout (`spinoza:8889`):**
+  - Atomically deployed hardened `gs_nmi_coprocessor` live on Dual Grayskull (`e150 + e75`) and verified authenticated `/telemetry`, `/embed`, and HTTP `Transfer-Encoding` smuggling rejection.
+
+### Fixed (Round-2 Adversarial Findings `ADV-11`..`ADV-15`)
+- **ADV-11:** Compacted `TOOLS_LIST_JSON` & `RESOURCES_LIST_JSON` to strict single-line NDJSON for MCP `stdio` transport compliance.
+- **ADV-12:** Unified `--token` / `PGIS_NMI_COPROCESSOR_TOKEN` / `PGNMI_COPROCESSOR_TOKEN` resolution across all `pgnmi` CLI subcommands.
+- **ADV-13:** Hardened `mcp.rs::extract_json_string` to tokenize outside string literals so spoofed `"method":"evil"` inside user text cannot hijack JSON-RPC dispatch.
+- **ADV-14:** Closed `MmapF16Slab::open` TOCTOU window by asserting `fstat(fd)` `(dev, ino)` matches `lstat(path)`.
+- **ADV-15:** Enforced strict `Content-Security-Policy` on the GitHub Pages showcase (`site/index.html`).
+
 ## [2.1.0] — 2026-12-26
 
 ### Added

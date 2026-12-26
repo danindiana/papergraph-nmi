@@ -1,0 +1,81 @@
+name: Multi-Arch Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-artifacts:
+    name: Build (${{ matrix.target_label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target_label: linux-x86_64
+            lib_ext: so
+            build_cpp: true
+          - os: ubuntu-24.04-arm
+            target_label: linux-aarch64
+            lib_ext: so
+            build_cpp: false
+          - os: macos-14
+            target_label: macos-arm64
+            lib_ext: dylib
+            build_cpp: false
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Rust release binary & C-ABI library
+        working-directory: rust
+        run: |
+          cargo test --workspace
+          cargo build --release --workspace
+      - name: Package platform artifacts
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME:-dev}"
+          mkdir -p dist
+          cp rust/target/release/pgnmi "dist/pgnmi-${TAG}-${{ matrix.target_label }}"
+          cp "rust/target/release/libpapergraph_nmi.${{ matrix.lib_ext }}" \
+             "dist/libpapergraph_nmi-${TAG}-${{ matrix.target_label }}.${{ matrix.lib_ext }}"
+          if [ "${{ matrix.build_cpp }}" = "true" ]; then
+            g++ -std=c++20 -O3 -mavx2 -mf16c -mfma -Wall -Wextra -Iinclude \
+              -o "dist/bench_custom_kernels-${TAG}-${{ matrix.target_label }}" \
+              src/bench_custom_kernels.cpp -lm
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target_label }}
+          path: dist/*
+
+  publish-release:
+    name: Publish GitHub Release Assets
+    needs: build-artifacts
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-dist
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt & upload to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd all-dist
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" * --clobber
+          else
+            gh release create "$TAG" * --generate-notes --title "PaperGraph NMI $TAG"
+          fi

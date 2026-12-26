@@ -8,6 +8,7 @@
 
 [![Release](https://img.shields.io/github/v/release/danindiana/papergraph-nmi?style=for-the-badge&color=7c3aed&logo=github)](https://github.com/danindiana/papergraph-nmi/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/danindiana/papergraph-nmi/ci.yml?branch=main&style=for-the-badge&logo=githubactions&label=CI)](https://github.com/danindiana/papergraph-nmi/actions)
+[![Pages](https://img.shields.io/badge/Showcase-GitHub%20Pages-00b4d8?style=for-the-badge&logo=githubpages)](https://danindiana.github.io/papergraph-nmi/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981?style=for-the-badge)](LICENSE)
 [![Tenstorrent](https://img.shields.io/badge/Tenstorrent-Grayskull%20e150%20%2B%20e75%20%7C%20tt--metal%20v0.55.0-6d28d9?style=for-the-badge)](docs/papergraph-nmi_spinoza_1797985506_architecture.md)
 
@@ -195,12 +196,19 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --release --workspace
 
-# Probe a live Dual Grayskull coprocessor
+# Probe a live Dual Grayskull coprocessor & embed live on silicon
 ./target/release/pgnmi health --url http://127.0.0.1:8889
+./target/release/pgnmi telemetry --url http://127.0.0.1:8889
+./target/release/pgnmi embed --url http://127.0.0.1:8889 --text "Boltzmann equilibrium normalization"
 
-# Run AVX2/F16C multi-threaded float16 slab Top-K & ABTT benchmarks
+# Start the native single-binary Rust JSON-RPC 2.0 MCP stdio server (7 tools + 2 resources)
+./target/release/pgnmi mcp --url http://127.0.0.1:8889
+
+# Run zero-copy POSIX mmap & AVX2/F16C float16 benchmarks + 46-pair Phase VI evaluator
+./target/release/pgnmi bench-mmap --rows 100000 --dim 384 --threads 8
 ./target/release/pgnmi bench-simd --rows 100000 --dim 384 --threads 8
 ./target/release/pgnmi bench-abtt --rows 4096 --dim 384 --threads 8
+./target/release/pgnmi eval-pairs ../benchmarks/phase6_discovery_eval.json
 
 # Evaluate hardware watchdog thresholds or ROC-AUC directly from CLI
 ./target/release/pgnmi watchdog-eval --temp 54.2 --aer 0 --unindexed 30 --threshold 25
@@ -256,7 +264,7 @@ curl -s -X POST http://127.0.0.1:8889/embed \
 ## Security & Adversarial Hardening
 
 Every host, kernel, and network boundary was audited across two dedicated red-team & bug-sweep passes (see [`docs/ADVERSARIAL_AUDIT_V2.md`](docs/ADVERSARIAL_AUDIT_V2.md) and [`docs/papergraph-nmi_spinoza_1797985506_adversarial_audit.md`](docs/papergraph-nmi_spinoza_1797985506_adversarial_audit.md)):
-- **10/10 v2.1.0 Adversarial Findings Remediated:** Fixed IEEE-754 `f32_to_f16` mantissa carry overflow (`1.999999f → 2.0f`), SafeTensors `uint64` header wraparound & OOB tensor offsets, `cb_scaler` BF16 `0x3F80` circular-buffer deadlock in custom Grayskull kernels, concurrent `b64_decode` data race, HTTP `Transfer-Encoding` request smuggling, atomic signal fd handling, Rust CRLF header injection, `O_EXCL` concurrent atomic slab writes, and UTF-8 overlong/16 KB boundary truncation.
+- **15/15 v2.1–v2.2 Adversarial Findings Remediated:** Fixed IEEE-754 `f32_to_f16` mantissa carry overflow (`1.999999f → 2.0f`), SafeTensors `uint64` header wraparound & OOB tensor offsets, `cb_scaler` BF16 `0x3F80` circular-buffer deadlock, concurrent `b64_decode` data race, HTTP `Transfer-Encoding` request smuggling, atomic signal fd handling, Rust CRLF header injection, `O_EXCL` concurrent atomic slab writes, `MmapF16Slab` `(dev, ino)` TOCTOU protection, single-line NDJSON MCP framing + string-aware JSON key parsing, and UTF-8 overlong/16 KB boundary truncation.
 - **Filesystem & Mmap Safety:** Non-symlink `lstat`/`symlink_metadata` enforcement, `O_NOFOLLOW` lock file, `4 GiB` hard slab cap (`MAX_MMAP_BYTES`), dimension bounds (`<= 16,384`), and atomic temp-file + `fsync` + `rename` writes.
 - **Numerical Integrity:** Explicit `NaN` / `±Inf` row sanitization before Top-K heap insertion (verified by poisoned-row & 50,000-sample fuzz regression tests in Rust, C++20 ASan+UBSan, and Python FFI).
 - **Network & Hardware Integrity:** Bearer token auth, fail-closed TLS, backoff circuit breaker, `PGIS_READONLY` write gating, and **`0` PCIe AER errors** across all live Dual Grayskull runs.
@@ -302,7 +310,7 @@ papergraph-nmi/
 3. [**Phase I Precision-Aware Hardware Benchmarks**](docs/papergraph-nmi_spinoza_1797985506_phase1_benchmarks.md)
 4. [**4-Model Grayskull Pareto & BF16/Ensemble Ablation**](docs/papergraph-nmi_spinoza_1797985506_model_pareto.md)
 5. [**Phase VI Scientific Discovery Evaluation**](docs/papergraph-nmi_spinoza_1797985506_phase6_evaluation.md)
-6. [**v2.1.0 Adversarial Security, Concurrency & Bug Sweep Report (10/10 Fixed)**](docs/ADVERSARIAL_AUDIT_V2.md)
+6. [**v2.1–v2.2 Adversarial Security, Concurrency & Bug Sweep Report (15/15 Fixed)**](docs/ADVERSARIAL_AUDIT_V2.md)
 7. [**Phase VI Adversarial Security & Correctness Audit**](docs/papergraph-nmi_spinoza_1797985506_adversarial_audit.md)
 8. [**Executive Session Report & Operations Runbook**](docs/papergraph-nmi_spinoza_1797985506_session_report.md)
 
