@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: © 2026 PaperGraph NMI Contributors
 // SPDX-License-Identifier: MIT
 //
-// Custom Tenstorrent Grayskull TRISC Compute Kernel v2 (tt-metal v0.55.0)
+// Custom Tenstorrent Grayskull TRISC Compute Kernel v3 (tt-metal v0.55.0)
 // Fused Masked Mean/CLS Pooling + SFPU L2 Unit-Normalization in Tensix L1 SRAM:
-//   - Fixes missing REDUCE_OP/REDUCE_DIM compile defines for real silicon JIT!
-//   - Contiguous CB0..CB5 (zero non-contiguous CB dispatch penalty!)
+//   - Calls mm_init() ONCE outside the batch loop and ONLY *_init_short /
+//     reduce_init_delta inside the loop (prevents Grayskull MATH/PACK DST sync
+//     toggle corruption on multi-batch executions!).
+//   - Dedicated CB5 (inv_norm) eliminates CB4 wraparound hazard on batch b>=1.
+//   - Contiguous CB0..CB6 (zero non-contiguous CB dispatch penalty!)
 //   - BLOCK=4 DST-blocked pooling, squaring & normalization + rsqrt_tile<false>!
 
 #include <cstdint>
@@ -15,6 +18,8 @@
 #define REDUCE_OP PoolType::SUM
 #define REDUCE_DIM ReduceDim::REDUCE_ROW
 #include "compute_kernel_api/reduce.h"
+#include "compute_kernel_api/eltwise_unary/eltwise_unary.h"
+#include "compute_kernel_api/eltwise_unary/sqrt.h"
 #include "compute_kernel_api/eltwise_unary/binop_with_scalar.h"
 
 namespace NAMESPACE {
@@ -24,14 +29,16 @@ void MAIN {
     const uint32_t St           = get_arg_val<uint32_t>(1);
     const uint32_t Ht           = get_arg_val<uint32_t>(2);
     const uint32_t eps_f32_bits = get_arg_val<uint32_t>(3);
+    if (num_batches == 0u || St == 0u || Ht == 0u) return;
 
-    constexpr uint32_t cb_pool_w = tt::CBIndex::c_0; // Pooling weights [1, St]
-    constexpr uint32_t cb_hseq   = tt::CBIndex::c_1; // Encoder hidden states [St, Ht]
-    constexpr uint32_t cb_scaler = tt::CBIndex::c_2; // Constant 1.0f BF16 scaler
-    constexpr uint32_t cb_pooled = tt::CBIndex::c_3; // L1 scratch: pooled [Ht]
-    constexpr uint32_t cb_sq     = tt::CBIndex::c_4; // L1 scratch: pooled^2 [Ht] -> reused for inv_norm [1]
-    constexpr uint32_t cb_out    = tt::CBIndex::c_5; // Output unit-normalized tiles (contiguous CB0..CB5!)
-    constexpr uint32_t BLOCK     = 4u;
+    constexpr uint32_t cb_pool_w   = tt::CBIndex::c_0; // Pooling weights [1, St]
+    constexpr uint32_t cb_hseq     = tt::CBIndex::c_1; // Encoder hidden states [St, Ht]
+    constexpr uint32_t cb_scaler   = tt::CBIndex::c_2; // Constant 1.0f BF16 scaler
+    constexpr uint32_t cb_pooled   = tt::CBIndex::c_3; // L1 scratch: pooled [Ht]
+    constexpr uint32_t cb_sq       = tt::CBIndex::c_4; // L1 scratch: pooled^2 [Ht]
+    constexpr uint32_t cb_inv_norm = tt::CBIndex::c_5; // L1 scratch: inv_norm [1] (dedicated -> zero wrap!)
+    constexpr uint32_t cb_out      = tt::CBIndex::c_6; // Output unit-normalized tiles (contiguous CB0..CB6!)
+    constexpr uint32_t BLOCK       = 4u;
 
     cb_wait_front(cb_scaler, 1);
 
@@ -74,9 +81,9 @@ void MAIN {
             cb_push_back(cb_sq, bn);
         }
 
-        // Stage 3: Row sum + single-op SFPU rsqrt(sum_sq + eps)
+        // Stage 3: Row sum + single-op SFPU rsqrt(sum_sq + eps) -> dedicated CB5
         cb_wait_front(cb_sq, Ht);
-        reduce_init<true, PoolType::SUM, ReduceDim::REDUCE_ROW>(cb_sq, cb_scaler, cb_sq);
+        reduce_init<true, PoolType::SUM, ReduceDim::REDUCE_ROW>(cb_sq, cb_scaler, cb_inv_norm);
         tile_regs_acquire();
         for (uint32_t ht = 0; ht < Ht; ++ht) {
             reduce_tile<PoolType::SUM, ReduceDim::REDUCE_ROW>(cb_sq, cb_scaler, ht, 0, 0);
@@ -87,32 +94,31 @@ void MAIN {
         rsqrt_tile<false>(0);
         tile_regs_commit();
 
-        cb_pop_front(cb_sq, Ht);
-        cb_reserve_back(cb_sq, 1);
-
+        cb_reserve_back(cb_inv_norm, 1);
         tile_regs_wait();
-        pack_tile(0, cb_sq);
+        pack_tile(0, cb_inv_norm);
         tile_regs_release();
-        reduce_revert_delta<ReduceDim::REDUCE_ROW>(cb_sq);
-        cb_push_back(cb_sq, 1);
+        reduce_revert_delta<ReduceDim::REDUCE_ROW>(cb_inv_norm);
+        cb_pop_front(cb_sq, Ht);
+        cb_push_back(cb_inv_norm, 1);
 
-        // Stage 4: Batched Broadcast-column unit normalization directly to CB5
-        cb_wait_front(cb_sq, 1);
-        init_bcast<EltwiseBinaryType::ELWMUL, BroadcastType::COL>(cb_pooled, cb_sq, cb_out);
+        // Stage 4: Batched Broadcast-column unit normalization directly to CB6
+        cb_wait_front(cb_inv_norm, 1);
+        init_bcast<EltwiseBinaryType::ELWMUL, BroadcastType::COL>(cb_pooled, cb_inv_norm, cb_out);
         for (uint32_t ht = 0; ht < Ht; ht += BLOCK) {
             const uint32_t bn = (Ht - ht < BLOCK) ? (Ht - ht) : BLOCK;
-            cb_reserve_back(cb_out, bn);
+            cb_reserve_back(cb_out, BLOCK);
             tile_regs_acquire();
             for (uint32_t j = 0; j < bn; ++j) {
-                mul_tiles_bcast<BroadcastType::COL>(cb_pooled, cb_sq, ht + j, 0, j);
+                mul_tiles_bcast<BroadcastType::COL>(cb_pooled, cb_inv_norm, ht + j, 0, j);
             }
             tile_regs_commit();
             tile_regs_wait();
             for (uint32_t j = 0; j < bn; ++j) pack_tile(j, cb_out);
             tile_regs_release();
-            cb_push_back(cb_out, bn);
+            cb_push_back(cb_out, BLOCK);
         }
-        cb_pop_front(cb_sq, 1);
+        cb_pop_front(cb_inv_norm, 1);
         cb_pop_front(cb_pooled, Ht);
     }
 

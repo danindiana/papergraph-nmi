@@ -408,6 +408,105 @@ inline tt::tt_metal::Program build_cosine_topk_program(
     }
     return program;
 }
+
+// Real tt-metal v0.55.0 Grayskull multicore Program factory for Fused Masked Mean/CLS Pool + L2Norm
+// Distributes B sequences across up to 108 (e150) / 88 (e75) cores in a single L1 pass (CB0..CB6).
+inline tt::tt_metal::Program build_mean_pool_l2norm_program(
+    tt::tt_metal::IDevice* dev,
+    const tt::tt_metal::Buffer* pool_w_buf,
+    const tt::tt_metal::Buffer* hseq_buf,
+    const tt::tt_metal::Buffer* out_buf,
+    uint32_t B,
+    uint32_t St,
+    uint32_t Ht,
+    bool pw_is_dram = true,
+    bool hs_is_dram = true,
+    const std::string& kernel_root = "kernels",
+    float eps = 1e-10f)
+{
+    using namespace tt;
+    using namespace tt::tt_metal;
+
+    Program program = CreateProgram();
+    const auto grid = dev->compute_with_storage_grid_size();
+    const auto parts = partition_rows_across_grid(B, grid.x, grid.y);
+
+    std::vector<CoreRange> active_ranges;
+    active_ranges.reserve(parts.size());
+    for (const auto& pt : parts) {
+        active_ranges.emplace_back(CoreCoord{pt.core_x, pt.core_y}, CoreCoord{pt.core_x, pt.core_y});
+    }
+    CoreRangeSet cores(active_ranges);
+
+    constexpr uint32_t tile_bytes = sizeof(bfloat16) * constants::TILE_HEIGHT * constants::TILE_WIDTH;
+    auto add_cb = [&](CBIndex idx, uint32_t num_tiles) {
+        CircularBufferConfig cfg(num_tiles * tile_bytes, {{idx, DataFormat::Float16_b}});
+        cfg.set_page_size(idx, tile_bytes);
+        CreateCircularBuffer(program, cores, cfg);
+    };
+
+    // 7 contiguous CBs (CB0..CB6): dedicated CB5 inv_norm prevents wraparound on multi-batch cores!
+    add_cb(CBIndex::c_0, St);      // pool_w [1, St]
+    add_cb(CBIndex::c_1, 8u);      // hseq column strip double-buffer (2 x BLOCK=4)
+    add_cb(CBIndex::c_2, 1u);      // 1.0f reduction scaler
+    add_cb(CBIndex::c_3, Ht);      // pooled [Ht]
+    add_cb(CBIndex::c_4, Ht);      // pooled^2 [Ht]
+    add_cb(CBIndex::c_5, 2u);      // inv_norm [1] double-buffered
+    add_cb(CBIndex::c_6, 8u);      // out [Ht] double-buffer (2 x BLOCK=4)
+
+    uint32_t eps_bits = 0;
+    std::memcpy(&eps_bits, &eps, sizeof(eps_bits));
+
+    KernelHandle reader_id = CreateKernel(
+        program,
+        kernel_root + "/dataflow/reader_mean_pool_l2norm.cpp",
+        cores,
+        DataMovementConfig{
+            .processor    = DataMovementProcessor::RISCV_1,
+            .noc          = NOC::RISCV_1_default,
+            .compile_args = {
+                uint32_t(CBIndex::c_0),
+                uint32_t(CBIndex::c_1),
+                uint32_t(CBIndex::c_2),
+                pw_is_dram ? 1u : 0u,
+                hs_is_dram ? 1u : 0u,
+            },
+        });
+
+    KernelHandle writer_id = CreateKernel(
+        program,
+        kernel_root + "/dataflow/writer_abtt_l2norm.cpp",
+        cores,
+        DataMovementConfig{
+            .processor    = DataMovementProcessor::RISCV_0,
+            .noc          = NOC::RISCV_0_default,
+            .compile_args = {uint32_t(CBIndex::c_6), 4u},
+        });
+
+    KernelHandle compute_id = CreateKernel(
+        program,
+        kernel_root + "/compute/fused_mean_pool_l2norm_compute.cpp",
+        cores,
+        ComputeConfig{
+            .math_fidelity    = MathFidelity::HiFi4,
+            .fp32_dest_acc_en = false,
+            .math_approx_mode = false,
+        });
+
+    for (const auto& pt : parts) {
+        CoreCoord c{pt.core_x, pt.core_y};
+        SetRuntimeArgs(program, reader_id, c, {
+            pool_w_buf->address(), hseq_buf->address(), pt.start_mt, pt.num_mt, St, Ht
+        });
+        SetRuntimeArgs(program, compute_id, c, {
+            pt.num_mt, St, Ht, eps_bits
+        });
+        SetRuntimeArgs(program, writer_id, c, {
+            out_buf->address(), pt.start_mt, pt.num_mt, Ht, 0u, Ht
+        });
+    }
+    return program;
+}
 #endif
 
 } // namespace pgnmi::kernels

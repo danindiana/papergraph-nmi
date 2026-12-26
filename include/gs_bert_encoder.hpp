@@ -524,12 +524,44 @@ public:
 
         attn_mask.deallocate(true);
 
-        // 3. On-Device Pooling: reshape [1,1,B*S,H] -> [B,1,S,H], [B,1,32,S] @ [B,1,S,H] -> [B,1,32,H], untilize + slice row 0
+        // 3. On-Device Pooling + L2 Normalization:
+        //    Uses custom RISC-V Fused L1 Mean/CLS Pool + SFPU L2Norm kernel when available,
+        //    fusing [B,1,32,S] @ [B,1,S,H] + row L2-norm into ONE L1 SRAM pass!
         auto t_pool = Clock::now();
         Tensor x_4d = ttnn::reshape(x, ttnn::SimpleShape({B, 1, S, H}));
-        Tensor pooled_32 = ttnn::matmul(
-            pool_w, x_4d, false, false, ttnn::DRAM_MEMORY_CONFIG, DataType::BFLOAT16,
-            std::nullopt, std::nullopt, attn_cfg_);
+        Tensor pooled_32;
+        bool device_normalized = false;
+#if defined(PGNMI_WITH_TT_METAL) && PGNMI_WITH_TT_METAL
+        {
+            const uint32_t St = S / 32u;
+            const uint32_t Ht = H / 32u;
+            std::string kroot = resolve_kernel_root();
+            if (!kroot.empty() && St > 0u && Ht > 0u && (Ht % 4u) == 0u &&
+                std::filesystem::exists(kroot + "/compute/fused_mean_pool_l2norm_compute.cpp") &&
+                std::filesystem::exists(kroot + "/dataflow/reader_mean_pool_l2norm.cpp")) {
+                std::vector<bfloat16> zeros(static_cast<size_t>(B) * 32u * H, bfloat16(0.0f));
+                pooled_32 = Tensor::from_vector(
+                    std::move(zeros),
+                    TensorSpec(ttnn::SimpleShape({B, 1, 32, H}),
+                               TensorLayout(DataType::BFLOAT16, PageConfig(Layout::TILE), ttnn::DRAM_MEMORY_CONFIG))
+                ).to(dev_, ttnn::DRAM_MEMORY_CONFIG);
+
+                const bool pw_is_dram = (pool_w.memory_config().buffer_type == BufferType::DRAM);
+                const bool hs_is_dram = (x_4d.memory_config().buffer_type == BufferType::DRAM);
+                Program prog = pgnmi::kernels::build_mean_pool_l2norm_program(
+                    dev_, pool_w.buffer(), x_4d.buffer(), pooled_32.buffer(),
+                    B, St, Ht, pw_is_dram, hs_is_dram, kroot, 1e-10f);
+                EnqueueProgram(dev_->command_queue(), prog, false);
+                Finish(dev_->command_queue());
+                device_normalized = true;
+            }
+        }
+#endif
+        if (!device_normalized) {
+            pooled_32 = ttnn::matmul(
+                pool_w, x_4d, false, false, ttnn::DRAM_MEMORY_CONFIG, DataType::BFLOAT16,
+                std::nullopt, std::nullopt, attn_cfg_);
+        }
         pool_w.deallocate(true);
         x_4d.deallocate(true);
         x.deallocate(true);
@@ -547,19 +579,23 @@ public:
         std::vector<bfloat16> raw_out = pooled_row0.cpu().to_vector<bfloat16>();
         pooled_row0.deallocate(true);
 
-        // Exact FP32 L2 normalization on host
+        // Convert BF16 -> FP32 (already unit-normalized on-chip when custom RISC-V kernel ran!)
         std::vector<float> embs(static_cast<size_t>(B) * H);
-        for (uint32_t b = 0; b < B; ++b) {
-            const bfloat16* src = raw_out.data() + static_cast<size_t>(b) * H;
-            float* dst = embs.data() + static_cast<size_t>(b) * H;
-            double sq = 0.0;
-            for (uint32_t h = 0; h < H; ++h) {
-                float v = src[h].to_float();
-                dst[h] = v;
-                sq += static_cast<double>(v) * v;
+        if (device_normalized) {
+            for (size_t i = 0; i < embs.size(); ++i) embs[i] = raw_out[i].to_float();
+        } else {
+            for (uint32_t b = 0; b < B; ++b) {
+                const bfloat16* src = raw_out.data() + static_cast<size_t>(b) * H;
+                float* dst = embs.data() + static_cast<size_t>(b) * H;
+                double sq = 0.0;
+                for (uint32_t h = 0; h < H; ++h) {
+                    float v = src[h].to_float();
+                    dst[h] = v;
+                    sq += static_cast<double>(v) * v;
+                }
+                float inv_n = (sq > 1e-24) ? static_cast<float>(1.0 / std::sqrt(sq)) : 0.0f;
+                for (uint32_t h = 0; h < H; ++h) dst[h] *= inv_n;
             }
-            float inv_n = (sq > 1e-24) ? static_cast<float>(1.0 / std::sqrt(sq)) : 0.0f;
-            for (uint32_t h = 0; h < H; ++h) dst[h] *= inv_n;
         }
         tm.pool_d2h_ms = ms_since(t_pool);
         tm.total_ms = ms_since(t_start);
